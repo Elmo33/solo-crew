@@ -240,6 +240,10 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'DELETE') { brain.clearConversation(m[1]); return send(res, 200, { ok: true }); }
     }
 
+    if ((m = p.match(/^\/api\/chat\/([a-z-]+)\/stop$/)) && req.method === 'POST') {
+      if (!roles[m[1]]) return send(res, 404, { error: 'unknown role' });
+      return send(res, 200, { stopped: Boolean(crew.stop?.(m[1])) });
+    }
     if ((m = p.match(/^\/api\/chat\/([a-z-]+)$/)) && req.method === 'POST') {
       const roleId = m[1];
       if (!roles[roleId]) return send(res, 404, { error: 'unknown role' });

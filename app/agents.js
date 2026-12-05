@@ -245,6 +245,10 @@ class Crew {
       const history = convo.messages.slice(-this.historyLimit).map(m => ({ role: m.role, text: m.text }));
       // Some APIs reject a history starting with an assistant turn.
       while (history.length && history[0].role !== 'user') history.shift();
+      // Stopped messages leave two user turns in a row; merge them.
+      for (let i = history.length - 1; i > 0; i--) {
+        if (history[i].role === 'user' && history[i - 1].role === 'user') { history[i - 1].text += '\n\n' + history[i].text; history.splice(i, 1); }
+      }
       const { inlineNote } = require('./attachments');
       history.push({ role: 'user', text: (userText || '(see attached)') + inlineNote(this.brain, attachments) });
 
@@ -261,6 +265,8 @@ class Crew {
       this.busy.delete(roleId);
     }
   }
+
+  stop() { return false; } // the plain chat engine stops via the request's abort signal
 
   appendToConversation(roleId, messages) {
     const convo = this.brain.loadConversation(roleId);

@@ -179,7 +179,8 @@ function messageEl(m) {
     el.className = 'msg via';
     el.innerHTML = `<div class="via-note">${from.icon} Consulted by <b>${esc(from.title)}</b></div><div class="bubble md">${md(m.text.replace(/^\*\*[^*]+ asked:\*\*\s*/, ''))}</div>`;
   } else if (m.role === 'user') {
-    el.innerHTML = messageFilesHtml(m.attachments) + (m.text ? `<div class="bubble">${esc(m.text).replace(/\n/g, '<br>')}</div>` : '');
+    el.innerHTML = messageFilesHtml(m.attachments) + (m.text ? `<div class="bubble">${esc(m.text).replace(/\n/g, '<br>')}</div>` : '')
+      + (m.stopped ? '<div class="stopped-note">Stopped before a reply. The next message includes it.</div>' : '');
     if (m.attachments?.length) queueMicrotask(() => hydrateThumbs(el));
   } else {
     const r = state.byId[state.current];
@@ -249,7 +250,10 @@ async function send(text) {
 
   let finalMsg = null;
   const ac = new AbortController();
-  pending[roleId].abort = () => ac.abort();
+  pending[roleId].abort = () => {
+    fetch(`/api/chat/${roleId}/stop`, { method: 'POST', headers: HEADERS }).catch(() => {});
+    ac.abort();
+  };
   try {
     const res = await fetch(`/api/chat/${roleId}`, {
       method: 'POST', headers: HEADERS, body: JSON.stringify({ text, attachments: files.map(f => f.path) }), signal: ac.signal,
@@ -279,7 +283,7 @@ async function send(text) {
     if (!finalMsg) throw new Error('Connection closed before the reply finished.');
   } catch (e) {
     finalMsg = ac.signal.aborted
-      ? { role: 'assistant', text: '_Stopped. Nothing from this message was saved to the chat._', events: pending[roleId].events, error: true }
+      ? { role: 'assistant', text: '_Stopped. Your message is kept: send a follow-up to correct or add to it._', events: pending[roleId].events, error: true }
       : { role: 'assistant', text: `⚠️ **Something went wrong:** ${e.message}`, events: pending[roleId].events, error: true };
   } finally {
     state.sending.delete(roleId);

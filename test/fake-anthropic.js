@@ -37,11 +37,14 @@ function startFake(script, port = 0) {
         res.writeHead(200, { 'content-type': 'application/json' });
         return res.end(JSON.stringify(req.url.includes('count_tokens') ? { input_tokens: 10 } : {}));
       }
-      const out = script(b) || { content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' };
+      const { delayMs = 0, ...out } = script(b) || { content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' };
       const msg = { id: `msg_${++n}`, model: b.model || 'fake', ...out };
-      if (b.stream) return sse(res, msg);
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ type: 'message', role: 'assistant', usage: { input_tokens: 10, output_tokens: 5 }, stop_sequence: null, ...msg }));
+      setTimeout(() => {
+        if (res.destroyed) return;
+        if (b.stream) return sse(res, msg);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ type: 'message', role: 'assistant', usage: { input_tokens: 10, output_tokens: 5 }, stop_sequence: null, ...msg }));
+      }, delayMs);
     });
   });
   return new Promise(resolve => server.listen(port, '127.0.0.1', () => resolve({ server, log, url: `http://127.0.0.1:${server.address().port}` })));

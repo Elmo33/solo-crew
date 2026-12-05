@@ -95,6 +95,8 @@ class AgentCrew {
   constructor({ roles, brain, config, approvals, model, maxTurns = 40 }) {
     Object.assign(this, { roles, brain, config, approvals, model, maxTurns });
     this.busy = new Set();
+    this.controllers = new Map(); // roleId -> AbortController of the running message
+    this.winding = new Map();     // roleId -> promise of the latest run (incl. stopped ones)
     this.filesRoot = path.join(brain.root, 'files');
   }
 
@@ -350,35 +352,72 @@ class AgentCrew {
     if (!this.roles[roleId]) throw new Error(`Unknown role: ${roleId}`);
     if (this.busy.has(roleId)) throw new Error(`${this.roles[roleId].title} is still working on your last message`);
     this.busy.add(roleId);
-    const events = [];
-    const record = ev => { events.push(ev); emit(ev); };
     const abort = new AbortController();
     const onAbort = () => abort.abort();
     signal?.addEventListener('abort', onAbort, { once: true });
+    this.controllers.set(roleId, abort);
+    // Stop must free the specialist at once. The stopped run may take a moment
+    // to wind down; it finishes in the background and its result is discarded.
+    const stopped = new Promise((_, reject) => abort.signal.addEventListener('abort', () => reject(new Error('Stopped.')), { once: true }));
+    stopped.catch(() => {});
     try {
-      const convo = this.brain.loadConversation(roleId);
-      let result;
-      try {
-        const prompt = (userText || '(see the attached files)') + promptNote(this.brain, attachments);
-        result = await this.run({ roleId, prompt, resume: convo.sessionId, record, emit, abort });
-      } catch (e) {
-        if (abort.signal.aborted || !convo.sessionId || !/session|resume|conversation/i.test(e.message)) throw e;
-        // The saved session is gone (e.g. Claude Code data cleared): start a new
-        // one with a short recap so the specialist keeps the thread.
-        const recap = convo.messages.slice(-8).map(m => `${m.role === 'user' ? 'Founder' : 'You'}: ${m.text.slice(0, 600)}`).join('\n\n');
-        result = await this.run({ roleId, prompt: `(Earlier in this chat:)\n${recap}\n\n(New message:)\n${userText}${promptNote(this.brain, attachments)}`, record, emit, abort });
+      // Let a previously stopped run finish shutting down first (same session).
+      const previous = this.winding.get(roleId);
+      if (previous) await Promise.race([previous, new Promise(r => setTimeout(r, 5000)), stopped]);
+      const work = this.turn(roleId, userText, emit, attachments, abort);
+      this.winding.set(roleId, work.then(() => {}, () => {}));
+      return await Promise.race([work, stopped]);
+    } catch (e) {
+      if (abort.signal.aborted) {
+        // Keep what the founder wrote: the next message often corrects it.
+        this.appendToConversation(roleId, [{ role: 'user', text: userText, stopped: true, ...(attachments.length ? { attachments } : {}) }]);
+        throw new Error('Stopped.');
       }
-      if (abort.signal.aborted) throw new Error('Stopped.');
-      this.appendToConversation(roleId, [
-        { role: 'user', text: userText, ...(attachments.length ? { attachments } : {}) },
-        { role: 'assistant', text: result.text, events },
-      ], { sessionId: result.sessionId });
-      emit({ type: 'done', text: result.text, events });
-      return result.text;
+      throw e;
     } finally {
       signal?.removeEventListener('abort', onAbort);
+      if (this.controllers.get(roleId) === abort) this.controllers.delete(roleId);
       this.busy.delete(roleId);
     }
+  }
+
+  // Explicit stop (Stop button), independent of the browser connection.
+  stop(roleId) {
+    const c = this.controllers.get(roleId);
+    if (!c) return false;
+    c.abort();
+    return true;
+  }
+
+  async turn(roleId, userText, emit, attachments, abort) {
+    const events = [];
+    const record = ev => { if (!abort.signal.aborted) { events.push(ev); emit(ev); } };
+    const convo = this.brain.loadConversation(roleId);
+    // Messages the founder stopped before you answered (newest last), so a
+    // follow-up like "actually, not X" makes sense.
+    const unanswered = [];
+    for (let i = convo.messages.length - 1; i >= 0 && convo.messages[i].stopped; i--) unanswered.unshift(convo.messages[i].text);
+    const preface = unanswered.length
+      ? `(Earlier message${unanswered.length > 1 ? 's' : ''} the founder sent but stopped before you replied:)\n${unanswered.map(t => `> ${t.replace(/\n/g, '\n> ')}`).join('\n')}\n\n(Their new message:)\n`
+      : '';
+    let result;
+    try {
+      const prompt = preface + (userText || '(see the attached files)') + promptNote(this.brain, attachments);
+      result = await this.run({ roleId, prompt, resume: convo.sessionId, record, emit, abort });
+    } catch (e) {
+      if (abort.signal.aborted || !convo.sessionId || !/session|resume|conversation/i.test(e.message)) throw e;
+      // The saved session is gone (e.g. Claude Code data cleared): start a new
+      // one with a short recap so the specialist keeps the thread.
+      const recap = convo.messages.slice(-8).map(m => `${m.role === 'user' ? 'Founder' : 'You'}: ${m.text.slice(0, 600)}`).join('\n\n');
+      result = await this.run({ roleId, prompt: `(Earlier in this chat:)\n${recap}\n\n(New message:)\n${userText}${promptNote(this.brain, attachments)}`, record, emit, abort });
+    }
+    if (abort.signal.aborted) throw new Error('Stopped.');
+    this.appendToConversation(roleId, [
+      { role: 'user', text: userText, ...(attachments.length ? { attachments } : {}) },
+      { role: 'assistant', text: result.text, events },
+    ], { sessionId: result.sessionId });
+    emit({ type: 'done', text: result.text, events });
+    return result.text;
   }
 }
 
