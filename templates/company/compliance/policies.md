@@ -7,5 +7,5 @@
 |---|---|---|---|---|---|---|
 | TODO v1 | Privacy policy | TODO date | TODO | First version | everyone from launch | n/a |
 
-## Open questions for a lawyer
+## Open legal questions
 - TODO

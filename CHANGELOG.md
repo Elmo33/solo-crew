@@ -2,6 +2,10 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org/).
 
+
+## Unreleased
+- Legal works from the actual law: a `legal/library.md` of official sources (EUR-Lex, BOE, legislation.gov.uk, eCFR and more) that open without approval, precise citations, and no more boilerplate "consult a lawyer".
+
 ## 0.4.0 (2026-12-05)
 - Today dashboard, automations (with launch mode), metrics, pipeline/CRM, spend tracking with a daily budget and a model per specialist
 - Choose your team; create custom specialists

@@ -1,6 +1,6 @@
 # solo-crew Individual Contributor License Agreement
 
-> **Template, review before relying on it.** This is a short CLA modeled on common open-source CLAs, written so the project can later be relicensed, offered commercially, sold or transferred. It is not legal advice; have a lawyer review it before the project is sold or relicensed.
+> **Template, review before relying on it.** This is a short CLA modeled on common open-source CLAs, written so the project can later be relicensed, offered commercially, sold or transferred.
 
 By submitting a contribution (code, documentation, designs or any other material) to the solo-crew project ("the Project"), maintained by its owner (currently GitHub user **Elmo33**, and any person or company the Project is later transferred to, "the Owner"), you agree to the following for your present and future contributions:
 

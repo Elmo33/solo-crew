@@ -1,7 +1,6 @@
 # Due-diligence file: solo-crew itself
 
 > Kept up to date so a buyer, investor or partner can verify ownership and risk quickly.
-> Not legal advice. Have a lawyer review before any sale, relicensing or fundraise.
 
 ## Ownership and IP
 | Item | Status |
@@ -37,6 +36,6 @@
 ## Before a sale or investment
 - [ ] Form a company and assign the copyright, domains, repo and accounts to it
 - [ ] Trademark clearance (and registration if keeping the name)
-- [ ] Lawyer review of the CLA, PRIVACY.md and this file
+- [ ] CLA, PRIVACY.md and this file checked against the current law (Legal specialist, with citations)
 - [ ] Confirm every contributor signed the CLA (docs/contributors.md)
 - [ ] Run `npm run licenses` and `npm test` on the release commit

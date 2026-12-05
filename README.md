@@ -169,7 +169,7 @@ It's just files. You can edit them in the app (🧠 Company brain), in your edit
 | 📣 | Marketing | Positioning, launches, channels, partners |
 | ✍️ | Content | Posts, emails and copy in your voice |
 | 💬 | Support | User replies, FAQ, feedback triage |
-| ⚖️ | Legal | Terms, privacy, contracts (**not a lawyer**) |
+| ⚖️ | Legal | Terms, privacy, contracts, from the actual text of the law |
 | 📊 | Finance | Pricing, costs, runway (**not an accountant**) |
 
 **Add or change a role:** edit or add a file in `agents/`. The frontmatter `name` and `description` plus the body are the role's prompt. Icons, titles and groups for the built-in roles live in `app/agents.js` (`ROLE_META`). Custom roles get a 🤖 and appear under "Other". Add a matching `templates/company/roles/<name>.md` if you want a starter notes file.

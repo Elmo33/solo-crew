@@ -2,7 +2,7 @@
 
 > The paperwork a buyer, investor, partner or regulator will ask for, kept as you go instead of rebuilt in a panic.
 > Owned by the Legal specialist (it updates these files with you); every role can read them.
-> Not legal advice: these files structure the facts and the questions for a real lawyer.
+> These files hold the facts a buyer, investor or regulator will ask for. The Legal specialist keeps them current.
 
 | File | Answers the question |
 |---|---|

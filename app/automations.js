@@ -54,7 +54,7 @@ const TEMPLATES = [
     key: 'compliance-check', name: 'Monthly compliance check', role: 'legal', icon: '🛡️',
     schedule: { kind: 'monthly', time: '10:00', dayOfMonth: 1 },
     blurb: 'Monthly: policy versions, data map, vendors and IP gaps, so a buyer or regulator finds nothing.',
-    prompt: 'Monthly trust & compliance check. Compare the compliance/ files with what you know from the shared brain (facts, decisions, pipeline, new vendors, features, contributors). Update the files with what is now known, add missing rows, and list the gaps in order of risk (anything that could block an acquisition or break GDPR first), each with one concrete next step and whether it needs a lawyer. Update due-diligence.md checkboxes that are now true.',
+    prompt: 'Monthly trust & compliance check. Compare the compliance/ files with what you know from the shared brain (facts, decisions, pipeline, new vendors, features, contributors). Update the files with what is now known, add missing rows, and list the gaps in order of risk (anything that could block an acquisition or break GDPR first) each with the legal basis (law and article) and one concrete next step. Update due-diligence.md checkboxes that are now true.',
   },
   {
     key: 'launch-mode', name: 'Launch mode: hourly post', role: 'content', icon: '🚀',

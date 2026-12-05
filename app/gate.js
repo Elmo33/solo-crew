@@ -135,6 +135,8 @@ function decide(tool, input = {}, ctx) {
     try { host = new URL(String(input.url)).hostname.toLowerCase(); } catch { return { decision: 'deny', reason: 'invalid URL' }; }
     if (isPrivateHost(host)) return { decision: 'deny', reason: 'agents may not open local or private-network addresses' };
     if (ctx.grants.domains.includes(host)) return { decision: 'allow' };
+    // Official law and regulator sites are public, read-only reference material: no approval needed.
+    if (isLawSource(host)) return { decision: 'allow' };
     if (ctx.consult) return { decision: 'deny', reason: 'consulted colleagues cannot fetch new web pages; use web search' };
     return {
       decision: 'ask', risk: 'web', summary: `Open ${host}`, detail: String(input.url),
@@ -161,4 +163,20 @@ function decide(tool, input = {}, ctx) {
   return { decision: 'deny', reason: `${tool} is not available in solo-crew` };
 }
 
-module.exports = { decide, isSecretPath, SECRET_PATTERNS, READ_VERB };
+const LAW_SOURCES = [
+  // EU
+  'eur-lex.europa.eu', 'edpb.europa.eu', 'curia.europa.eu', 'commission.europa.eu',
+  // Spain
+  'boe.es', 'aepd.es', 'poderjudicial.es',
+  // UK
+  'legislation.gov.uk', 'ico.org.uk',
+  // US
+  'law.cornell.edu', 'ecfr.gov', 'govinfo.gov', 'ftc.gov', 'leginfo.legislature.ca.gov', 'cppa.ca.gov', 'copyright.gov', 'uspto.gov',
+  // Germany, France
+  'gesetze-im-internet.de', 'legifrance.gouv.fr',
+  // Open-source licences
+  'spdx.org', 'opensource.org',
+];
+function isLawSource(host) { return LAW_SOURCES.some(d => host === d || host.endsWith('.' + d)); }
+
+module.exports = { LAW_SOURCES, isLawSource, decide, isSecretPath, SECRET_PATTERNS, READ_VERB };

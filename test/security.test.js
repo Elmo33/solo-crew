@@ -174,3 +174,13 @@ test('chief of staff sees the live team access map (no secrets)', () => {
   assert.match(prompt, /`marketing`.*brain and web only/);
   assert.doesNotMatch(prompt, /SECRET/);
 });
+
+test('official law sources open without approval, look-alikes do not', () => {
+  const { decide } = require('../app/gate');
+  const c = { role: 'legal', consult: false, workspace: [], brainDir: '/tmp/b', configDir: '/tmp/c', grants: { tools: [], domains: [] }, integrations: {} };
+  for (const u of ['https://www.boe.es/buscar/act.php?id=BOE-A-2018-16673', 'https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32016R0679', 'https://www.legislation.gov.uk/ukpga/2018/12'])
+    assert.strictEqual(decide('WebFetch', { url: u }, c).decision, 'allow', u);
+  assert.strictEqual(decide('WebFetch', { url: 'https://www.boe.es/x' }, { ...c, consult: true }).decision, 'allow');
+  for (const u of ['https://boe.es.evil.com/x', 'https://notboe.es/x'])
+    assert.strictEqual(decide('WebFetch', { url: u }, c).decision, 'ask', u);
+});

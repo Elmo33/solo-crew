@@ -14,7 +14,7 @@ const ROLE_META = {
   'marketing':       { title: 'Marketing',       icon: '📣', group: 'Growth', tagline: 'Positioning, launches, channels, partners' },
   'content':         { title: 'Content',         icon: '✍️', group: 'Growth', tagline: 'Posts, emails and copy in your voice' },
   'support':         { title: 'Support',         icon: '💬', group: 'Growth', tagline: 'User replies, FAQ, feedback triage' },
-  'legal':           { title: 'Legal',           icon: '⚖️', group: 'Business', tagline: 'Terms, privacy, contracts (not a lawyer)' },
+  'legal':           { title: 'Legal',           icon: '⚖️', group: 'Business', tagline: 'Terms, privacy, contracts, works from the law itself' },
   'finance':         { title: 'Finance',         icon: '📊', group: 'Business', tagline: 'Pricing, costs, runway (not an accountant)' },
 };
 
@@ -163,6 +163,10 @@ function complianceContext(brain, roleId) {
       const t = brain.read(`compliance/${d}.md`).split('\n').filter(l => !/^\s*>/.test(l)).join('\n').trim();
       if (t) out += `\n\n--- compliance/${d}.md ---\n${t.slice(0, 3000)}`;
     }
+  }
+  if (roleId === 'legal') {
+    const lib = brain.read('legal/library.md').split('\n').filter(l => !/^\s*>/.test(l)).join('\n').trim();
+    if (lib) out += `\n\n--- legal/library.md (your sources) ---\n${lib.slice(0, 4000)}`;
   }
   return `${out}\n</compliance kit>`;
 }
