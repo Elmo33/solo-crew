@@ -76,13 +76,14 @@ function renderRoles() {
           <span class="role-icon">${r.icon}</span>
           <span class="role-text"><span class="role-name">${esc(r.title)}</span><span class="role-tag">${esc(r.tagline)}</span></span>
           ${roleBusy(r.id) ? '<span class="dot busy" title="working…"></span>' : ''}
-          ${r.inbox ? `<span class="badge" title="${r.inbox} open inbox task(s)">${r.inbox}</span>` : ''}
+          ${r.inbox ? `<span class="badge clickable" data-inbox="${r.id}" title="Open ${r.inbox} inbox task${r.inbox > 1 ? 's' : ''}">${r.inbox}</span>` : ''}
           <span class="chev" aria-hidden="true">›</span>
         </button>
         ${open ? threadsHtml(r) : ''}
       </div>`;
       }).join('')}
     </div>`).join('');
+  updateInboxBtn();
 }
 
 async function loadThreads(role) {
@@ -101,6 +102,8 @@ async function refreshRoles() {
 }
 
 $('#roles').addEventListener('click', async e => {
+  const ib = e.target.closest('[data-inbox]');
+  if (ib) { e.stopPropagation(); return openInbox(ib.dataset.inbox); }
   const nc = e.target.closest('[data-new-chat]');
   if (nc) return openChat(nc.dataset.newChat, null);
   const th = e.target.closest('[data-thread]');
@@ -1204,6 +1207,65 @@ async function openFilesPanel() {
     </button>`).join('') : '<div class="empty-state">No files yet. Drop a file into the chat or click the paperclip.</div>';
   hydrateThumbs($('#filesList'));
 }
+// ---- Inbox: tasks other specialists handed to a role. Badge → list → running chat in two clicks.
+function updateInboxBtn() {
+  const btn = $('#inboxBtn');
+  if (!btn) return;
+  const n = state.byId[state.current]?.inbox || 0;
+  btn.hidden = !n;
+  $('#inboxBtnCount').textContent = n ? ` ${n} ` : '';
+}
+$('#inboxBtn').addEventListener('click', () => state.current && openInbox(state.current));
+
+const inboxTaskPrompt = t => `Work on this task from your inbox${t.from ? ` (from ${t.from}${t.date ? `, ${t.date}` : ''})` : ''}:\n\n${t.text}\n\nWhen it's done, mark it done with complete_inbox_task.`;
+
+async function openInbox(role) {
+  const m = $('#inboxModal');
+  const r = state.byId[role];
+  if (!r) return;
+  let items = [];
+  const render = () => {
+    m.innerHTML = `<div class="modal-card project-card inbox-card">
+      <div class="modal-head"><span class="role-icon">${r.icon}</span><h2 id="inboxTitle">${esc(r.title)}'s inbox</h2><button class="ghost icon-only" data-close aria-label="Close">✕</button></div>
+      ${items.length ? `<ul class="inbox-list">${items.map((t, i) => `<li>
+        <div class="inbox-meta small muted">${t.from ? `From ${roleChip(t.from)}` : 'Task'}${t.date ? ` · ${esc(t.date)}` : ''}</div>
+        <div class="inbox-text md">${md(t.text)}</div>
+        <div class="inline-form"><button class="primary" data-start="${i}">Start chat on this</button><button class="ghost" data-done="${i}">Mark done</button></div>
+      </li>`).join('')}</ul>` : '<p class="muted">No open tasks. Nice.</p>'}
+    </div>`;
+  };
+  try { items = await api(`/api/inbox/${role}`); } catch (e) { return toast(e.message, true); }
+  render();
+  m.hidden = false;
+  m.querySelector('[data-start], [data-close]')?.focus();
+  m.onclick = async e => {
+    if (e.target === m || e.target.closest('[data-close]')) { m.hidden = true; return; }
+    const s = e.target.closest('[data-start]');
+    if (s) {
+      const t = items[+s.dataset.start];
+      m.hidden = true;
+      await openChat(role, null);
+      return send(inboxTaskPrompt(t));
+    }
+    const d = e.target.closest('[data-done]');
+    if (d) {
+      d.disabled = true;
+      try { items = await api(`/api/inbox/${role}/close`, { method: 'POST', body: JSON.stringify({ raw: items[+d.dataset.done].raw }) }); }
+      catch (err) { toast(err.message, true); items = await api(`/api/inbox/${role}`).catch(() => items); }
+      render();
+      await refreshRoles();
+      if (!$('#todayView').hidden) renderToday();
+    }
+  };
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#inboxModal').hidden) $('#inboxModal').hidden = true; });
+// New handoffs show up when the founder comes back to the tab, without a page reload.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !state.roles.length) return;
+  refreshRoles().catch(() => {});
+  if (!$('#todayView').hidden) renderToday().catch(() => {});
+});
+
 $('#filesBtn').addEventListener('click', () => ($('#filesPanel').hidden ? openFilesPanel() : ($('#filesPanel').hidden = true)));
 $('#filesClose').addEventListener('click', () => { $('#filesPanel').hidden = true; });
 $('#filesList').addEventListener('click', e => {
@@ -1270,7 +1332,8 @@ async function renderToday() {
   const dueCard = card('📅 Follow-ups due', d.due.length, list(d.due.map(i =>
     `<li><span class="grow"><b>${esc(i.name)}</b> <span class="muted small">${esc(i.stage)}, due ${esc(i.followUp)}</span>${i.next ? `<br><span class="small">${esc(i.next)}</span>` : ''}</span></li>`), `Nothing due. ${d.pipeline} open in the pipeline.`), d.due.length ? 'attention' : '');
   const inboxCard = card('📥 Open tasks', d.inbox.length, list(d.inbox.slice(0, 8).map(t =>
-    `<li><span class="grow">${roleChip(t.role)} <span class="small">${esc(t.text)}</span></span></li>`), 'No open tasks in any inbox.'));
+    `<li><span class="grow">${roleChip(t.role)} <span class="small">${esc(t.text)}</span>${t.from ? `<br><span class="muted small">from ${esc(state.byId[t.from]?.title || t.from)}${t.date ? `, ${esc(t.date)}` : ''}</span>` : ''}</span><button class="ghost" data-open-inbox="${esc(t.role)}">Open</button></li>`), 'No open tasks in any inbox.')
+    + (d.inbox.length > 8 ? `<div class="muted small">+${d.inbox.length - 8} more. Click a role's badge in the sidebar to see all.</div>` : ''));
   const metricsHtml = d.metrics.length ? `<div class="dash-grid">${d.metrics.slice(0, 12).map(m => {
     const up = m.change > 0, down = m.change < 0;
     return `<div class="dash-card metric-card" data-group="Product"><h3>${esc(m.name)}<span class="count">${ago(m.latestAt)}</span></h3>
@@ -1329,6 +1392,7 @@ function updateTodayBadge(d) {
 $('#todayBody').addEventListener('click', async e => {
   const t = e.target.closest('button');
   if (!t) return;
+  if (t.dataset.openInbox) return openInbox(t.dataset.openInbox);
   if (t.dataset.approval) { const a = state.today.approvals.find(x => x.id === t.dataset.approval); if (a) showApproval(a); return; }
   if (t.matches('[data-read-alerts]')) { await api('/api/alerts/read', { method: 'POST', body: JSON.stringify({}) }); return renderToday(); }
   if (t.matches('[data-goto-auto]')) return openAutomations();

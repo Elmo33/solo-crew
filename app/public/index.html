@@ -57,6 +57,7 @@
             <p id="roleTagline" class="muted small"></p>
           </div>
         </div>
+        <button id="inboxBtn" class="ghost" title="Open tasks handed to this specialist" hidden>📥<span id="inboxBtnCount"></span><span class="hide-mobile">Inbox</span></button>
         <button id="filesBtn" class="ghost" title="Files shared with or saved by this specialist" aria-label="Files">📁<span class="hide-mobile">Files</span></button>
         <button id="renameChatBtn" class="ghost icon-only" title="Rename this chat" aria-label="Rename this chat" hidden>✎</button>
         <button id="archiveChatBtn" class="ghost icon-only" title="Archive this chat" aria-label="Archive this chat" hidden>🗄</button>
@@ -202,6 +203,7 @@
   <div id="setupModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="setupTitle"></div>
   <div id="approvalModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="approvalTitle"></div>
   <div id="projectModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="projectModalTitle"></div>
+  <div id="inboxModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="inboxTitle"></div>
   <div id="welcome" class="welcome" hidden role="dialog" aria-modal="true" aria-labelledby="welcomeTitle">
     <div class="welcome-card">
       <h1 id="welcomeTitle">Open a folder to start</h1>
