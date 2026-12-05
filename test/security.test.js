@@ -165,7 +165,9 @@ test('chief of staff sees the live team access map (no secrets)', () => {
   const brain = new Brain(path.join(t, 'brain'), path.join(__dirname, '..', 'templates', 'company'));
   brain.seed();
   const crew = new AgentCrew({ roles: loadRoles(path.join(__dirname, '..', 'agents')), brain, config: cfg, approvals: {} });
-  const prompt = crew.systemPromptFor('chief-of-staff', { consult: null, access: cfg.roleAccess('chief-of-staff'), integrations: [], workspace: t });
+  const sp = crew.systemPromptFor('chief-of-staff', { consult: null, access: cfg.roleAccess('chief-of-staff'), integrations: [], workspace: t });
+  assert.strictEqual(sp.snapshot, false); // rebuilt every message
+  const prompt = sp.prompt ?? sp.append;
   assert.match(prompt, /Integrations & access/);
   assert.match(prompt, new RegExp(`engineer.*${repo.replace(/[\\/]/g, '.')} \\(can edit\\); can run commands.*github \\(read-only\\)`));
   assert.match(prompt, /`legal`.*services: github \(read-only\)/);
