@@ -75,8 +75,16 @@ function realish(p) {
     cur = parent;
   }
 }
+// Scratch folders every program uses (logs, test output). Writing and deleting
+// there never asks. Git Bash's /tmp is %TEMP% on Windows.
+function tempRoots() {
+  const list = [os.tmpdir(), process.env.TEMP, process.env.TMP, process.env.TMPDIR];
+  if (process.platform !== 'win32') list.push('/tmp', '/var/tmp');
+  return [...new Set(list.filter(Boolean).map(p => path.resolve(p)))];
+}
 function toAbs(v, cwd, platform = process.platform) {
   if (v === '~' || /^~[\\/]/.test(v)) v = os.homedir() + v.slice(1);
+  else if (platform === 'win32' && /^\/tmp(\/|$)/i.test(v)) v = os.tmpdir() + v.slice(4); // Git Bash /tmp → %TEMP%
   else if (platform === 'win32' && /^\/[a-z](\/|$)/i.test(v)) v = `${v[1].toUpperCase()}:/${v.slice(3)}`; // Git Bash /c/Users → C:/Users
   return path.resolve(cwd, v);
 }
@@ -260,4 +268,4 @@ function handsOff(cmd, { cwd, writeRoots }) {
   return { kind: 'safe' };
 }
 
-module.exports = { parse, classifyCommand, classifySegment, checkPaths, handsOff };
+module.exports = { parse, classifyCommand, classifySegment, checkPaths, handsOff, tempRoots, toAbs };

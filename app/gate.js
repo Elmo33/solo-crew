@@ -5,7 +5,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { checkScope } = require('./scope');
-const { classifyCommand, handsOff } = require('./shell-policy');
+const { classifyCommand, handsOff, tempRoots, toAbs } = require('./shell-policy');
+const tempsOf = ctx => (ctx.tempRoots ?? tempRoots()).map(r => realish(r));
 
 // Remove a folder's path (any slash style, Git Bash /c/… form) from a command.
 function scrubPaths(cmd, folders) {
@@ -71,7 +72,7 @@ const inside = (p, root) => Boolean(root) && (p === root || p.startsWith(root.en
 function filePathOf(tool, input, cwd) {
   const raw = input.file_path ?? input.notebook_path ?? input.path ?? (tool === 'Glob' || tool === 'Grep' || tool === 'LS' ? cwd : undefined);
   if (typeof raw !== 'string' || !raw) return null;
-  return realish(path.isAbsolute(raw) ? raw : path.join(cwd, raw.replace(/^~(?=$|[/\\])/, os.homedir())));
+  return realish(toAbs(raw, cwd)); // handles ~, Git Bash /c/… and /tmp
 }
 
 function short(s, n = 140) { s = String(s ?? ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
@@ -135,6 +136,10 @@ function decideInner(tool, input, ctx) {
     // Everything else under ~/.solo-crew: other projects, backups, .history of
     // other projects, WHERE.md. Never through normal file tools.
     if (inside(p, ctx.dataRoot)) return { decision: 'deny', reason: 'that is solo-crew data outside this project; agents only see the active project' };
+    // The system temp folder is everyone's scratch space (logs, test output).
+    if (tempsOf(ctx).some(r => inside(p, r))) {
+      return writing && ctx.consult ? { decision: 'deny', reason: 'consulted colleagues are read-only' } : { decision: 'allow' };
+    }
     const folder = ctx.folders.find(f => inside(p, f.path));
     if (!folder) return { decision: 'deny', reason: `"${short(p, 80)}" is outside the folders linked to this role` };
     if (!writing) return { decision: 'allow' };
@@ -174,7 +179,7 @@ function decideInner(tool, input, ctx) {
       };
     }
     const roots = [...ctx.folders.map(f => f.path), ctx.workspace].filter(Boolean);
-    const writeRoots = [...ctx.folders.filter(f => f.write).map(f => f.path), ctx.workspace].filter(Boolean);
+    const writeRoots = [...ctx.folders.filter(f => f.write).map(f => f.path), ctx.workspace, ...tempsOf(ctx)].filter(Boolean);
     const cwdWritable = writeRoots.some(r => inside(realish(ctx.cwd), realish(r)));
     if (cwdWritable) {
       // Hands-off: the specialist builds on its own; only harm outside the project asks.

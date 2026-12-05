@@ -19,7 +19,7 @@ function ctx(over = {}) {
     role: 'engineer', consult: false, cwd: repo, workspace: ws, brainRoot: brain, configDir: cfg,
     folders: [{ path: repo, write: true }, { path: ro, write: false }],
     commands: true, integrations: { github: { readonly: false, label: 'GitHub' }, neon: { readonly: true, label: 'Neon' } },
-    grants: { tools: [], domains: [] }, root, repo, ro, ...over,
+    grants: { tools: [], domains: [] }, tempRoots: [], root, repo, ro, ...over,
   };
 }
 
@@ -125,6 +125,27 @@ test('commands: reading this project\'s own brain runs; other projects, private 
     `cd "${b}" && echo x > decisions.md`,
   ];
   for (const cmd of ask) assert.strictEqual(decide('Bash', { command: cmd }, c).decision, 'ask', cmd);
+});
+
+test('the temp folder is free scratch space for commands and file tools', () => {
+  const c = ctx();
+  const t = path.join(c.root, 'systemp'); fs.mkdirSync(t);
+  c.tempRoots = [t];
+  const tf = t.replace(/\\/g, '/');
+  for (const cmd of [
+    `npm test > "${tf}/inbox-a.log" 2>&1; echo exit=$?; grep -E "^i (tests|pass|fail)" "${tf}/inbox-a.log" | head`,
+    `rm -rf "${tf}/build-out"`, `cp -r src "${tf}/copy"`,
+  ]) assert.strictEqual(decide('Bash', { command: cmd }, c).decision, 'allow', cmd);
+  assert.strictEqual(decide('Write', { file_path: path.join(t, 'x.log'), content: 'x' }, c).decision, 'allow');
+  assert.strictEqual(decide('Read', { file_path: path.join(t, 'x.log') }, c).decision, 'allow');
+  assert.strictEqual(decide('Write', { file_path: path.join(t, '.env'), content: 'x' }, c).decision, 'deny'); // secrets still blocked
+  assert.strictEqual(decide('Bash', { command: `rm -rf "${tf}"` }, c).decision, 'ask');                       // not the temp folder itself
+  assert.strictEqual(decide('Write', { file_path: path.join(t, 'x.log'), content: 'x' }, { ...c, consult: true }).decision, 'deny');
+  // Git Bash /tmp is the real temp folder on Windows
+  if (process.platform === 'win32') {
+    const real = { ...c, tempRoots: undefined };
+    assert.strictEqual(decide('Bash', { command: 'npm test > /tmp/inbox-a.log 2>&1' }, real).decision, 'allow');
+  }
 });
 
 test('commands in a folder the founder made read-only: only read-only ones run', () => {
