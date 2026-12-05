@@ -72,6 +72,7 @@ const MEMORY_RULES = `- **Shared memory: the founder wants maximum disclosure ac
 - **Before asking the founder anything, search the shared brain** with \`search_brain\`: facts, decisions, every role's notes, conversation summaries and shared files. Only ask if it's genuinely not there.
 - **Private list:** never write anything covered by "Never share" in private.md (shown below) to the shared brain, not even paraphrased. Keep it in this chat only. Things under "OK to share" are fine. Never write secrets, passwords, API keys, ID numbers or users' personal data anywhere.
 - Your notes file is roles/<you>.md: prefer \`add_note\` (adds a line); use \`save_my_notes\` only to reorganise the whole file.
+- **Compliance:** when anything touches personal data, users' consent, a privacy policy or terms change, a new vendor, a contributor or ownership of code/brand/accounts, update the matching compliance/ file with \`update_compliance_doc\` (Legal owns them; anyone may record facts there). Never let a policy change happen without a new row in compliance/policies.md saying which users and data it applies to.
 - **Numbers and people:** whenever you see or are told a number the company tracks (signups, users per hour, donations, costs, conversion…), record it with \`record_metric\`. Whenever a partner, journalist, sponsor, investor or contributor comes up, or a deal moves, update \`update_pipeline\` (stage, next step, follow-up date). Use \`notify_founder\` only for things that need attention soon.`;
 
 const APP_PROTOCOL = `## How you work in solo-crew
@@ -143,6 +144,29 @@ function businessContext(brain) {
   try { return new Business(brain, new Memory(brain)).contextSection(); } catch { return ''; }
 }
 
+const COMPLIANCE_DOCS = ['data-map', 'processors', 'policies', 'consents', 'ip-register', 'incidents', 'due-diligence'];
+function complianceStatus(brain) {
+  const docs = COMPLIANCE_DOCS.map(d => {
+    const t = brain.read(`compliance/${d}.md`);
+    return { doc: d, exists: Boolean(t), todo: (t.match(/TODO/g) || []).length };
+  });
+  const dd = brain.read('compliance/due-diligence.md');
+  return { docs, checked: (dd.match(/- \[x\]/gi) || []).length, total: (dd.match(/- \[[ x]\]/gi) || []).length };
+}
+function complianceContext(brain, roleId) {
+  const st = complianceStatus(brain);
+  if (!st.docs.some(d => d.exists)) return '';
+  const open = st.docs.filter(d => d.exists && d.todo).map(d => d.doc);
+  let out = `<compliance kit (compliance/*.md)>\nDue-diligence checklist: ${st.checked}/${st.total} done. Files still containing TODOs: ${open.join(', ') || 'none'}.`;
+  if (['legal', 'chief-of-staff', 'security'].includes(roleId)) {
+    for (const d of ['policies', 'data-map', 'processors']) {
+      const t = brain.read(`compliance/${d}.md`).split('\n').filter(l => !/^\s*>/.test(l)).join('\n').trim();
+      if (t) out += `\n\n--- compliance/${d}.md ---\n${t.slice(0, 3000)}`;
+    }
+  }
+  return `${out}\n</compliance kit>`;
+}
+
 function brainContext(brain, roleId, roles) {
   const { sharedFiles } = require('./attachments');
   const notes = brain.read(`roles/${roleId}.md`).trim();
@@ -180,6 +204,7 @@ ${inbox || '(empty)'}
 ${notesDigest(brain, roleId, roles) || '(nothing yet)'}
 </other roles' notes>
 ${businessContext(brain)}
+${complianceContext(brain, roleId)}
 ${others.length ? `\n<files shared by other roles (newest first; open with Read, path under the brain folder ${brain.root})>\n${others.map(f => `- ${f.modified.slice(0, 10)} [${f.role}] ${f.name}${f.context ? `: "${f.context}"` : ''} (${f.path})`).join('\n')}\n</files shared by other roles>` : ''}${roleId === 'chief-of-staff' ? teamInboxes(brain, roles) : ''}`;
 }
 
@@ -247,6 +272,11 @@ function toolDefs({ consult }) {
       name: 'update_pipeline',
       description: 'Create or update a contact/deal (partner, press, sponsor, investor, customer, contributor, vendor): stage, next step, follow-up date (YYYY-MM-DD), notes. Matched by name.',
       parameters: { type: 'object', properties: { name: { type: 'string' }, org: { type: 'string' }, kind: { type: 'string', enum: ['partner', 'press', 'sponsor', 'investor', 'customer', 'contributor', 'vendor', 'other'] }, stage: { type: 'string', enum: ['lead', 'contacted', 'talking', 'negotiating', 'won', 'lost', 'paused'] }, next_step: { type: 'string' }, follow_up: { type: 'string' }, notes: { type: 'string' } }, required: ['name'] },
+    },
+    {
+      name: 'update_compliance_doc',
+      description: 'Replace one file of the trust & compliance kit (data-map, processors, policies, consents, ip-register, incidents, due-diligence) with its full updated content. Keep the table format; record what changed in summary.',
+      parameters: { type: 'object', properties: { doc: { type: 'string', enum: ['data-map', 'processors', 'policies', 'consents', 'ip-register', 'incidents', 'due-diligence'] }, content: { type: 'string' }, summary: { type: 'string' } }, required: ['doc', 'content'] },
     },
     {
       name: 'notify_founder',
@@ -391,6 +421,17 @@ function handleBrainTool(name, input, { brain, memory, roles, roleId, record, no
         record({ type: 'memory', role: roleId, file: 'pipeline.json', summary: `${item.name}: ${item.stage}${item.next ? `, next: ${item.next}` : ''}` });
         return `Pipeline updated: ${item.name} (${item.kind}, ${item.stage})${item.followUp ? `, follow up ${item.followUp}` : ''}.`;
       } catch (e) { return `Not saved: ${e.message}`; }
+    }
+    case 'update_compliance_doc': {
+      const doc = String(input.doc || '').replace(/\.md$/, '');
+      if (!COMPLIANCE_DOCS.includes(doc) && doc !== 'README') return `Unknown compliance file. Use one of: ${COMPLIANCE_DOCS.join(', ')}.`;
+      const rel = `compliance/${doc}.md`;
+      const content = String(input.content || '');
+      if (content.trim().length < 30) return 'Refused: send the full file content.';
+      const why = blocked(addedLines(brain.read(rel), content)); if (why) return refuse(why);
+      memory.write(rel, content.endsWith('\n') ? content : content + '\n', { by: roleId, summary: `compliance: updated ${doc}${input.summary ? `: ${String(input.summary).slice(0, 100)}` : ''}` });
+      record({ type: 'memory', role: roleId, file: rel, summary: input.summary || `updated ${doc}` });
+      return `Updated ${rel}.`;
     }
     case 'notify_founder': {
       const title = String(input.title || '').slice(0, 80).trim();
@@ -539,4 +580,4 @@ class Crew {
   }
 }
 
-module.exports = { loadRoles, normalizeRole, systemPrompt, brainContext, handleBrainTool, toolDefs, ROLE_META, APP_PROTOCOL, CONSULT_PROTOCOL, MEMORY_RULES, Crew };
+module.exports = { complianceStatus, COMPLIANCE_DOCS, loadRoles, normalizeRole, systemPrompt, brainContext, handleBrainTool, toolDefs, ROLE_META, APP_PROTOCOL, CONSULT_PROTOCOL, MEMORY_RULES, Crew };

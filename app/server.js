@@ -31,7 +31,7 @@ if (process.argv.includes('--demo')) {
 
 const crypto = require('crypto');
 const { Brain } = require('./brain');
-const { loadRoles, Crew } = require('./agents');
+const { Crew } = require('./agents');
 const { createProvider } = require('./providers');
 const { Config, INTEGRATION_TYPES, newToken } = require('./config');
 const { Approvals } = require('./approvals');
@@ -444,6 +444,7 @@ const server = http.createServer(async (req, res) => {
         runs: automations.runs(12),
         newFacts: memory.factEntries().filter(f => f.date === todayIso).slice(-12).reverse(),
         decisions: brain.tail('decisions.md', 8).split('\n').filter(l => l.startsWith('- ')).reverse(),
+        compliance: require('./agents').complianceStatus(brain),
       });
     }
     if (p === '/api/alerts/read' && req.method === 'POST') {

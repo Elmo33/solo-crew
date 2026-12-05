@@ -132,3 +132,21 @@ test('automations: create from template, run with a fresh session in its own cha
   assert.ok(new Date(autos.list().find(x => x.id === a.id).nextRunAt) > new Date());
   assert.throws(() => autos.create({ name: 'x', role: 'astronaut', prompt: 'y', schedule: { kind: 'daily' } }), /unknown specialist/);
 });
+
+test('compliance kit: seeded for new and existing brains, tool updates with changelog, status counts', () => {
+  const { brain, memory } = fresh();
+  const { complianceStatus } = require('../app/agents');
+  assert.match(brain.read('compliance/policies.md'), /Policy versions/);
+  const st = complianceStatus(brain);
+  assert.strictEqual(st.docs.length, 7);
+  assert.ok(st.total >= 15 && st.checked === 0);
+  const ctx = { brain, memory, roles, record: () => {}, roleId: 'legal' };
+  const v2 = brain.read('compliance/policies.md').replace('| TODO v1 | Privacy policy | TODO date | TODO | First version | everyone from launch | n/a |',
+    '| v1 | Privacy policy | 2026-12-02 | /privacy | First version, 60-day deletion | cards created before 5 Dec | n/a |\n| v2 | Privacy policy | 2026-12-05 | /privacy | 18+ only; no 60-day deletion for new cards | cards created from 5 Dec | banner |');
+  assert.match(handleBrainTool('update_compliance_doc', { doc: 'policies', content: v2, summary: 'v2: 18+, new cards only' }, ctx), /Updated compliance\/policies\.md/);
+  assert.match(brain.read('changelog.md'), /compliance: updated policies: v2: 18\+, new cards only/);
+  assert.match(handleBrainTool('update_compliance_doc', { doc: '../company', content: 'x'.repeat(40) }, ctx), /Unknown compliance file/);
+  assert.match(brainContext(brain, 'legal', roles), /compliance\/policies\.md ---[\s\S]*cards created from 5 Dec/);
+  assert.match(brainContext(brain, 'marketing', roles), /Due-diligence checklist: 0\/\d+ done/);
+  assert.ok(TEMPLATES.some(t => t.key === 'compliance-check' && t.role === 'legal' && t.schedule.kind === 'monthly'));
+});

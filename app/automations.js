@@ -51,6 +51,12 @@ const TEMPLATES = [
     prompt: 'Weekly review: what got done, decisions made, key number trends, pipeline movement and overdue follow-ups, inbox tasks older than 14 days (recommend do, delegate or drop for each). End with next week\'s top 3.',
   },
   {
+    key: 'compliance-check', name: 'Monthly compliance check', role: 'legal', icon: '🛡️',
+    schedule: { kind: 'monthly', time: '10:00', dayOfMonth: 1 },
+    blurb: 'Monthly: policy versions, data map, vendors and IP gaps, so a buyer or regulator finds nothing.',
+    prompt: 'Monthly trust & compliance check. Compare the compliance/ files with what you know from the shared brain (facts, decisions, pipeline, new vendors, features, contributors). Update the files with what is now known, add missing rows, and list the gaps in order of risk (anything that could block an acquisition or break GDPR first), each with one concrete next step and whether it needs a lawyer. Update due-diligence.md checkboxes that are now true.',
+  },
+  {
     key: 'launch-mode', name: 'Launch mode: hourly post', role: 'content', icon: '🚀',
     schedule: { kind: 'hourly', every: 60, from: '09:00', to: '23:00' }, untilDays: 7,
     blurb: 'For a hype week: one fresh post idea every hour, 9 to 23, for 7 days.',
@@ -83,6 +89,12 @@ function nextRun(a, after = new Date()) {
         if (c > after) { t = c; break; }
       }
     }
+  } else if (s.kind === 'monthly') {
+    const [h, m] = String(s.time || '09:00').split(':').map(Number);
+    const dom = Math.min(28, Math.max(1, Number(s.dayOfMonth) || 1));
+    let c = new Date(after.getFullYear(), after.getMonth(), dom, h, m || 0, 0, 0);
+    if (c <= after) c = new Date(after.getFullYear(), after.getMonth() + 1, dom, h, m || 0, 0, 0);
+    t = c;
   } else {
     const [h, m] = String(s.time || '09:00').split(':').map(Number);
     const c = new Date(after.getTime());
@@ -100,6 +112,7 @@ function describeSchedule(s = {}) {
     ? (s.days.join() === '1,2,3,4,5' ? 'weekdays' : s.days.map(d => ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][d]).join(', '))
     : 'every day';
   if (s.kind === 'hourly') return `every ${s.every || 60} min, ${s.from || '00:00'} to ${s.to || '23:59'}, ${days}`;
+  if (s.kind === 'monthly') return `monthly on day ${s.dayOfMonth || 1} at ${s.time || '09:00'}`;
   return `${days} at ${s.time || '09:00'}`;
 }
 
@@ -142,11 +155,12 @@ class Automations {
     }
     if (input.schedule) {
       const s = input.schedule;
-      const kind = ['daily', 'weekly', 'hourly'].includes(s.kind) ? s.kind : 'daily';
+      const kind = ['daily', 'weekly', 'hourly', 'monthly'].includes(s.kind) ? s.kind : 'daily';
       const time = s.time && /^\d\d:\d\d$/.test(s.time) ? s.time : '09:00';
       const days = Array.isArray(s.days) ? [...new Set(s.days.map(Number).filter(d => d >= 1 && d <= 7))].sort() : undefined;
       a.schedule = kind === 'hourly'
         ? { kind, every: Math.max(15, Math.min(720, Number(s.every) || 60)), from: /^\d\d:\d\d$/.test(s.from) ? s.from : '09:00', to: /^\d\d:\d\d$/.test(s.to) ? s.to : '23:00', ...(days?.length ? { days } : {}) }
+        : kind === 'monthly' ? { kind, time, dayOfMonth: Math.min(28, Math.max(1, Number(s.dayOfMonth) || 1)) }
         : { kind, time, ...(days?.length ? { days } : {}) };
     }
     if (!a.name || !a.role || !a.prompt || !a.schedule) throw new Error('name, specialist, instructions and schedule are required');

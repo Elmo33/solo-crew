@@ -26,6 +26,16 @@ Built for solo founders and indie hackers who run the whole system themselves.
 
 > **v0.2:** specialists can now work in your repos and connected services, with an approval card for anything that changes something. See [Integrations and security](#integrations-and-security).
 
+## What you get
+
+- **🏠 Today:** one page with what needs you (approvals, alerts, follow-ups due, open tasks), your key numbers with trends, AI spend, what the automations did and what the team learned.
+- **👥 Your team:** switch on only the specialists you need, or create your own (community manager, recruiter, data analyst…).
+- **⏱ Automations:** specialists working on a schedule while you're away: morning brief, production health check, daily numbers, tomorrow's posts, feedback triage, weekly costs, weekly review, a monthly compliance check, and **launch mode** (a fresh post every hour during a hype week).
+- **🤝 Pipeline:** partners, press, sponsors, investors and contributors, with stages and follow-up dates the specialists keep up to date.
+- **📈 Key numbers:** signups, users per hour, donations, costs… recorded by specialists or by you, with history.
+- **💳 Spend control:** cost per message, chat and specialist, a daily budget that pauses everything when reached, and a cheaper or stronger model per specialist.
+- **🛡️ Trust & compliance kit:** a data map, processors, **policy versions (which users each one applies to)**, consents, an IP register, incidents and a due-diligence checklist. Legal keeps it current, so a buyer, investor or regulator finds nothing missing.
+
 ## Why
 
 When you're one person running a product, every AI chat starts cold. You re-explain what the product is, who it's for and what you decided last week. The marketing chat doesn't know what legal said, and generic "act as a lawyer" prompts give generic answers.
@@ -175,6 +185,11 @@ If you prefer the terminal, the same roles install as **Claude Code subagents** 
 ```
 
 In Claude Code you then get `/crew-onboard`, `/crew-standup`, `/crew-remember <fact>` and `/crew-ask <role> <request>`, and can say "use the qa agent to…". A decision made in the app is visible in Claude Code and the other way round.
+
+## Project foundation
+
+solo-crew is set up so it can stay open source **and** be licensed, sold or offered commercially later:
+[CONTRIBUTING.md](CONTRIBUTING.md) (CLA + DCO sign-off), [CLA.md](CLA.md), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) (`npm run licenses`), [PRIVACY.md](PRIVACY.md), [TRADEMARKS.md](TRADEMARKS.md), [docs/due-diligence.md](docs/due-diligence.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Privacy
 

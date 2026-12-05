@@ -163,6 +163,9 @@ class AgentCrew {
         stage: z.enum(['lead', 'contacted', 'talking', 'negotiating', 'won', 'lost', 'paused']).optional(),
         next_step: z.string().optional(), follow_up: z.string().optional(), notes: z.string().optional(),
       }, wrap('update_pipeline')),
+      tool('update_compliance_doc', 'Replace one file of the trust & compliance kit (data-map, processors, policies, consents, ip-register, incidents, due-diligence) with its full updated content. Keep the table format; say what changed in summary.', {
+        doc: z.enum(['data-map', 'processors', 'policies', 'consents', 'ip-register', 'incidents', 'due-diligence']), content: z.string(), summary: z.string().optional(),
+      }, wrap('update_compliance_doc')),
       tool('notify_founder', 'Notify the founder (Today page + desktop notification). Only for things that need attention soon: something broke, a deadline, an opportunity. Not for routine updates.', { title: z.string(), message: z.string().optional(), urgent: z.boolean().optional() }, wrap('notify_founder')),
       tool('handoff', "Add a task to another role's inbox for later.", { role: z.string(), task: z.string() }, wrap('handoff')),
       tool('save_my_notes', 'Replace your notes file (roles/<you>.md) with updated full content. Keep useful content; condense; under ~150 lines.', { content: z.string() }, wrap('save_my_notes')),

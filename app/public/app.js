@@ -778,6 +778,13 @@ async function renderToday() {
     'None yet. Start with the Morning brief.') + '<div class="inline-form"><button class="ghost" data-goto-auto>Manage</button></div>');
   const runsCard = card('🧾 What the team did', d.runs.length, list(d.runs.slice(0, 6).map(r =>
     `<li><span class="status-dot ${r.status}"></span><span class="grow"><button class="link" data-open-thread="${esc(r.role)}|${esc(r.thread)}">${esc(r.name)}</button> <span class="muted small">${ago(r.at)}</span><br><span class="small">${esc(r.summary.slice(0, 160))}</span></span></li>`), 'No automation runs yet.'));
+  const c = d.compliance;
+  const files = c.docs.filter(x => x.doc !== 'due-diligence');
+  const filled = files.filter(x => x.exists && !x.todo).length;
+  const complianceCard = card('🛡️ Ready for due diligence', `${c.checked}/${c.total}`, `
+    <div class="bars">${files.map(x => `<span class="${x.exists && !x.todo ? 'today' : ''}" style-h="${x.exists && !x.todo ? 100 : 25}" title="${esc(x.doc)}: ${x.todo ? `${x.todo} TODOs left` : 'filled in'}"></span>`).join('')}</div>
+    <div class="muted small">${filled} of ${files.length} compliance files filled in, ${c.checked} of ${c.total} checklist items done. Ask Legal to "go through the compliance kit with me".</div>
+    <div class="inline-form"><button class="ghost" data-open-brain-doc="compliance/policies.md">Policy versions</button><button class="ghost" data-open-brain-doc="compliance/due-diligence.md">Checklist</button></div>`);
   const learnedCard = card('🧠 Learned today', d.newFacts.length, list(d.newFacts.map(f =>
     `<li><span class="grow small">${roleChip(f.role)} ${esc(f.text)}</span></li>`), 'Nothing new yet today.'));
   $('#todayBody').innerHTML = `
@@ -788,7 +795,7 @@ async function renderToday() {
     ${metricsHtml}
     <div class="inline-form" id="addMetricForm"><input name="name" placeholder="Metric, e.g. Signups" aria-label="Metric name"><input name="value" placeholder="Value" inputmode="decimal" aria-label="Value" size="8"><input name="unit" placeholder="Unit (optional)" size="8" aria-label="Unit"><button class="ghost" data-add-metric>Record</button></div>
     <h2>Team</h2>
-    <div class="dash-grid">${spendCard}${autoCard}${runsCard}${learnedCard}</div>`;
+    <div class="dash-grid">${spendCard}${autoCard}${runsCard}${learnedCard}${complianceCard}</div>`;
   // bar heights via CSSOM (no inline style attributes under the page's CSP)
   document.querySelectorAll('.bars span[style-h]').forEach(s => { s.style.height = `${Math.max(2, s.getAttribute('style-h'))}%`; });
   document.querySelector('[data-notify-perm]')?.style.setProperty('margin-left', 'auto');
@@ -804,6 +811,7 @@ $('#todayBody').addEventListener('click', async e => {
   if (t.dataset.approval) { const a = state.today.approvals.find(x => x.id === t.dataset.approval); if (a) showApproval(a); return; }
   if (t.matches('[data-read-alerts]')) { await api('/api/alerts/read', { method: 'POST', body: JSON.stringify({}) }); return renderToday(); }
   if (t.matches('[data-goto-auto]')) return openAutomations();
+  if (t.dataset.openBrainDoc) return openBrain(t.dataset.openBrainDoc);
   if (t.dataset.openThread) { const [role, thread] = t.dataset.openThread.split('|'); await loadThreads(role); return openChat(role, thread); }
   if (t.matches('[data-notify-perm]')) { await Notification.requestPermission(); return renderToday(); }
   if (t.matches('[data-open-settings]')) return toggleSettings();
@@ -1022,7 +1030,8 @@ async function openAutomations() {
 function scheduleFields(s = { kind: 'daily', time: '09:00' }) {
   const days = s.days || [];
   return `<div class="form-grid">
-    <label class="field">How often<select name="kind"><option value="daily"${s.kind === 'daily' ? ' selected' : ''}>Daily</option><option value="weekly"${s.kind === 'weekly' ? ' selected' : ''}>Weekly</option><option value="hourly"${s.kind === 'hourly' ? ' selected' : ''}>Every N minutes</option></select></label>
+    <label class="field">How often<select name="kind"><option value="daily"${s.kind === 'daily' ? ' selected' : ''}>Daily</option><option value="weekly"${s.kind === 'weekly' ? ' selected' : ''}>Weekly</option><option value="hourly"${s.kind === 'hourly' ? ' selected' : ''}>Every N minutes</option><option value="monthly"${s.kind === 'monthly' ? ' selected' : ''}>Monthly</option></select></label>
+    <label class="field">Day of month (monthly)<input name="dayOfMonth" type="number" min="1" max="28" value="${esc(s.dayOfMonth || 1)}"></label>
     <label class="field">At (daily/weekly)<input name="time" type="time" value="${esc(s.time || '09:00')}"></label>
     <label class="field">Every (minutes)<input name="every" type="number" min="15" step="15" value="${esc(s.every || 60)}"></label>
     <label class="field">Between<input name="from" type="time" value="${esc(s.from || '09:00')}"></label>
@@ -1072,7 +1081,7 @@ function renderAutomations() {
 }
 function readScheduleForm(f) {
   const fd = new FormData(f);
-  return { kind: fd.get('kind'), time: fd.get('time'), every: Number(fd.get('every')), from: fd.get('from'), to: fd.get('to'), days: fd.getAll('days').map(Number) };
+  return { kind: fd.get('kind'), time: fd.get('time'), every: Number(fd.get('every')), from: fd.get('from'), to: fd.get('to'), days: fd.getAll('days').map(Number), dayOfMonth: Number(fd.get('dayOfMonth')) };
 }
 $('#autoBody').addEventListener('click', async e => {
   const t = e.target.closest('button');
