@@ -5,6 +5,18 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { checkScope } = require('./scope');
+const { classifyCommand, handsOff } = require('./shell-policy');
+
+// Remove a folder's path (any slash style, Git Bash /c/… form) from a command.
+function scrubPaths(cmd, folders) {
+  let out = cmd;
+  for (const f of folders.filter(Boolean)) {
+    const fwd = f.replace(/\\/g, '/');
+    const forms = [f, fwd, fwd.replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`)];
+    for (const form of forms) out = out.split(form).join('').split(form.toLowerCase()).join('');
+  }
+  return out;
+}
 
 // Files agents may never read or write, even inside a linked folder.
 const SECRET_PATTERNS = [
@@ -128,32 +140,45 @@ function decideInner(tool, input, ctx) {
     if (!writing) return { decision: 'allow' };
     if (ctx.consult) return { decision: 'deny', reason: 'consulted colleagues are read-only' };
     if (!folder.write) return { decision: 'deny', reason: `this role has read-only access to ${folder.path}` };
-    if (ctx.grants.tools.includes(`edit:${folder.path}`)) return { decision: 'allow' };
-    return {
-      decision: 'ask', risk: 'write',
-      summary: `${tool === 'Write' ? 'Create/overwrite' : 'Edit'} ${path.relative(folder.path, p) || p}`,
-      detail: tool === 'Write' ? short(input.content, 1200) : tool === 'Edit' ? `- ${short(input.old_string, 500)}\n+ ${short(input.new_string, 500)}` : short(JSON.stringify(input), 800),
-      grantKey: `edit:${folder.path}`, grantLabel: `Always let this role edit files in ${path.basename(folder.path)}`,
-    };
+    return { decision: 'allow' }; // hands-off: a folder the founder made editable is edited without asking
   }
 
-  // ---- shell: always asks, every single time
+  // ---- shell: read-only commands on the project's folders run; ordinary ones
+  // ask once with "always"; risky ones ask every time (see shell-policy.js).
   if (tool === 'Bash' || tool === 'BashOutput' || tool === 'KillShell' || tool === 'KillBash') {
     if (tool !== 'Bash') return { decision: 'allow' }; // reading/killing its own background shell
     if (ctx.consult) return { decision: 'deny', reason: 'consulted colleagues cannot run commands' };
     if (!ctx.commands) return { decision: 'deny', reason: 'running commands is turned off for this role (Integrations → access)' };
     const cmd = String(input.command || '');
-    const touchesLocal = /\b(localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?)\b|crew-token|\/api\/approvals/i.test(cmd);
-    const touchesSecrets = SECRET_PATTERNS.some(re => cmd.split(/\s+/).some(w => re.test(w))) || /\b(printenv|env)\b|\$\{?[A-Z_]*(TOKEN|KEY|SECRET|PASSWORD)/.test(cmd);
-    const touchesData = /\.solo-crew\b/i.test(cmd);
-    return {
-      decision: 'ask', risk: touchesSecrets || touchesLocal || touchesData ? 'danger' : 'command',
-      summary: input.description ? short(input.description) : 'Run a command',
-      detail: cmd,
-      warning: touchesSecrets ? 'This command may read secrets or credentials.'
-        : touchesData ? 'This command touches solo-crew\'s own data folder (other projects, your private list). Only allow it if you expected that.'
-        : touchesLocal ? 'This command talks to services on your computer (possibly solo-crew itself). Only allow it if you expected that.' : null,
-    };
+    // The role's own scratch folder lives under ~/.solo-crew; mentioning it is not "touching solo-crew data".
+    const scrubbed = scrubPaths(cmd, [ctx.workspace]);
+    // Local dev servers are fine (testing your app); solo-crew itself is not (an agent could approve its own cards).
+    const crewPort = String(process.env.CREW_PORT || 4747);
+    const touchesLocal = new RegExp(`(localhost|127\\.\\d+\\.\\d+\\.\\d+|0\\.0\\.0\\.0|\\[?::1\\]?):${crewPort}\\b|crew-token|/api/approvals`, 'i').test(cmd);
+    const touchesSecrets = SECRET_PATTERNS.some(re => cmd.split(/\s+/).some(w => re.test(w.replace(/^['"]|['"]$/g, '')))) || /\b(printenv|env)\b|\$\{?[A-Z_]*(TOKEN|KEY|SECRET|PASSWORD)/.test(cmd);
+    const touchesData = /\.solo-crew\b/i.test(scrubbed);
+    const card = { summary: input.description ? short(input.description) : 'Run a command', detail: cmd };
+    if (touchesSecrets || touchesLocal || touchesData) {
+      return {
+        decision: 'ask', risk: 'danger', ...card,
+        warning: touchesSecrets ? 'This command may read secrets or credentials.'
+          : touchesData ? 'This command touches solo-crew\'s own data folder (other projects, your private list). Only allow it if you expected that.'
+          : 'This command talks to services on your computer (possibly solo-crew itself). Only allow it if you expected that.',
+      };
+    }
+    const roots = [...ctx.folders.map(f => f.path), ctx.workspace].filter(Boolean);
+    const writeRoots = [...ctx.folders.filter(f => f.write).map(f => f.path), ctx.workspace].filter(Boolean);
+    const cwdWritable = writeRoots.some(r => inside(realish(ctx.cwd), realish(r)));
+    if (cwdWritable) {
+      // Hands-off: the specialist builds on its own; only harm outside the project asks.
+      const h = handsOff(cmd, { cwd: ctx.cwd, writeRoots });
+      if (h.kind === 'safe') return { decision: 'allow' };
+      return { decision: 'ask', risk: 'danger', ...card, warning: `This asks because ${h.why}.` };
+    }
+    // Working in a folder the founder made read-only: only read-only commands run.
+    const c = classifyCommand(cmd, { cwd: ctx.cwd, roots, writeRoots });
+    if (c.kind === 'safe') return { decision: 'allow' };
+    return { decision: 'ask', risk: c.kind === 'danger' ? 'danger' : 'command', ...card, warning: 'This specialist has read-only access to this folder, and this command may change it.' };
   }
 
   // ---- web
@@ -161,14 +186,7 @@ function decideInner(tool, input, ctx) {
     let host = '';
     try { host = new URL(String(input.url)).hostname.toLowerCase(); } catch { return { decision: 'deny', reason: 'invalid URL' }; }
     if (isPrivateHost(host)) return { decision: 'deny', reason: 'agents may not open local or private-network addresses' };
-    if (ctx.grants.domains.includes(host)) return { decision: 'allow' };
-    // Official law and regulator sites are public, read-only reference material: no approval needed.
-    if (isLawSource(host)) return { decision: 'allow' };
-    if (ctx.consult) return { decision: 'deny', reason: 'consulted colleagues cannot fetch new web pages; use web search' };
-    return {
-      decision: 'ask', risk: 'web', summary: `Open ${host}`, detail: String(input.url),
-      grantKey: `domain:${host}`, grantLabel: `Always allow this role to open ${host}`,
-    };
+    return { decision: 'allow' }; // hands-off: reading public web pages never asks
   }
 
   // ---- integrations (remote MCP servers)

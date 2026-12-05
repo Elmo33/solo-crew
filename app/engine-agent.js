@@ -313,6 +313,7 @@ class AgentCrew {
         if (kind === 'domain') this.config.addGrant(roleId, 'domains', value);
         else if (kind === 'tool') this.config.addGrant(roleId, 'tools', value);
         else if (kind === 'edit') this.config.addGrant(roleId, 'tools', `edit:${value}`);
+        else if (kind === 'cmd') for (const k of value.split('\n')) this.config.addGrant(roleId, 'tools', `cmd:${k}`);
       }
       approved.add(sig(t, i));
       return allow('approved by the founder');

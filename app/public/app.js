@@ -1991,7 +1991,7 @@ function integrationForm({ type, existing }) {
 
 function accessView(d) {
   const groups = groupedRoles();
-  return `<p class="intro">Linked folders can be read freely. Editing files and running commands ask you every time unless you choose "always". <code>.env</code> files, keys and credentials are always blocked.</p>
+  return `<p class="intro">Specialists work on their own: in folders set to edit they change files and run any command without asking. You are only asked before something could harm your computer outside the project (deleting or overwriting files elsewhere, system settings) or touch secrets. <code>.env</code> files, keys and credentials are always blocked.</p>
     <div class="list">${Object.values(groups).flat().map(r => accessRow(r, d)).join('')}</div>`;
 }
 function accessRow(r, d) {
@@ -2027,13 +2027,13 @@ function grantsView(d) {
     for (const v of g.tools || []) rows.push([r, 'tools', v]);
     for (const v of g.domains || []) rows.push([r, 'domains', v]);
   }
-  const label = (kind, v) => kind === 'domains' ? `Open ${v}` : v.startsWith('edit:') ? `Edit files in ${v.slice(5)}` : v.replace(/^mcp__(.+?)__/, '$1: ').replace(/_/g, ' ');
+  const label = (kind, v) => kind === 'domains' ? `Open ${v}` : v.startsWith('edit:') ? `Edit files in ${v.slice(5)}` : v.startsWith('cmd:') ? `Run "${v.slice(4)}"` : v.replace(/^mcp__(.+?)__/, '$1: ').replace(/_/g, ' ');
   return `<p class="intro">Things you approved with "always". Remove one and that specialist will ask again next time.</p>
     <div class="list">${rows.map(([r, kind, v]) => `
       <div class="row" data-group="${esc(r.group)}"><span class="row-icon">${r.icon}</span>
         <div class="row-main"><div class="row-title">${esc(label(kind, v))}</div><div class="muted small">${esc(r.title)}</div></div>
         <div class="row-actions"><button class="ghost" data-revoke="${esc(r.id)}|${esc(kind)}|${esc(v)}">Remove</button></div></div>`).join('')
-      || '<div class="empty-state">Nothing is permanently allowed. Every sensitive action asks you first.</div>'}</div>`;
+      || '<div class="empty-state">Nothing here. Most actions no longer need approval.</div>'}</div>`;
 }
 
 $('#integrationsBody').addEventListener('click', async e => {

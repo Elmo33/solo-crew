@@ -57,30 +57,54 @@ test('symlinks cannot escape a linked folder', t => {
   assert.strictEqual(decide('Write', { file_path: path.join(c.repo, 'link', 'new.txt'), content: 'x' }, c).decision, 'deny');
 });
 
-test('writes: ask in writable folders, deny in read-only, brain and elsewhere; free in workspace', () => {
+test('writes: free in editable folders and the workspace; denied in read-only folders, brain, secrets and elsewhere', () => {
   const c = ctx();
-  const w = decide('Edit', { file_path: path.join(c.repo, 'a.ts'), old_string: 'a', new_string: 'b' }, c);
-  assert.strictEqual(w.decision, 'ask');
-  assert.strictEqual(w.grantKey, `edit:${c.repo}`);
+  assert.strictEqual(decide('Edit', { file_path: path.join(c.repo, 'a.ts'), old_string: 'a', new_string: 'b' }, c).decision, 'allow');
+  assert.strictEqual(decide('Write', { file_path: path.join(c.repo, 'package.json'), content: '{}' }, c).decision, 'allow');
   assert.strictEqual(decide('Write', { file_path: path.join(c.ro, 'a.md'), content: '' }, c).decision, 'deny');
   assert.strictEqual(decide('Write', { file_path: path.join(c.brainRoot, 'company.md'), content: '' }, c).decision, 'deny');
   assert.strictEqual(decide('Write', { file_path: path.join(c.workspace, 'draft.md'), content: '' }, c).decision, 'allow');
   assert.strictEqual(decide('Write', { file_path: path.join(c.brainRoot, 'files', 'legal', 'x.md'), content: '' }, c).decision, 'deny');
   assert.strictEqual(decide('Write', { file_path: path.join(c.repo, '.env'), content: 'X=1' }, c).decision, 'deny');
-  const granted = ctx(); granted.grants.tools.push(`edit:${granted.repo}`);
-  assert.strictEqual(decide('Edit', { file_path: path.join(granted.repo, 'a.ts') }, granted).decision, 'allow');
+  assert.strictEqual(decide('Write', { file_path: path.join(c.root, 'outside.txt'), content: '' }, c).decision, 'deny');
+  assert.strictEqual(decide('Edit', { file_path: path.join(c.repo, 'a.ts') }, ctx({ consult: true })).decision, 'deny');
 });
 
-test('commands always ask (never "always"), flag secrets, respect the role switch', () => {
+test('commands (hands-off): building inside the project never asks', () => {
   const c = ctx();
-  const d = decide('Bash', { command: 'npm test', description: 'Run tests' }, c);
-  assert.strictEqual(d.decision, 'ask');
-  assert.strictEqual(d.grantKey, undefined);
-  assert.strictEqual(decide('Bash', { command: 'echo hi' }, c).decision, 'ask');
-  assert.strictEqual(decide('Bash', { command: 'cat .env' }, c).risk, 'danger');
-  assert.strictEqual(decide('Bash', { command: 'printenv' }, c).risk, 'danger');
+  const fwd = c.repo.replace(/\\/g, '/');
+  for (const cmd of [
+    'ls', 'npm test', 'npm install left-pad', 'npm ci', 'npm run build', 'npx tsc --noEmit', 'git add -A && git commit -m "fix curl and vercel docs"',
+    'git push', 'git push origin main', 'git pull', 'git fetch', 'git checkout -b feat', 'git stash', 'git reset --hard', 'git clean -fd',
+    'rm -rf build', 'rm -rf node_modules && npm i', 'mv a.js b.js', 'cp -r src backup', 'mkdir x', 'echo hi > out.txt', "sed -i 's/a/b/' x.js",
+    'node -e "console.log(1)"', 'node scripts/x.js', 'vercel deploy --prod', 'gh pr create --fill', 'curl https://example.com', 'curl http://localhost:3000/api',
+    `cd "${fwd}" && npm test 2>&1 | tail -5`, 'grep -rn "/api/inbox" app', `ls "${c.workspace}"`, 'cat README.md >/dev/null',
+    ...(process.platform === 'win32' ? [`cd ${fwd.replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`)} && rm -rf dist`] : []),
+  ]) assert.strictEqual(decide('Bash', { command: cmd }, c).decision, 'allow', cmd);
+});
+
+test('commands (hands-off): harm outside the project, system changes, secrets and solo-crew itself still ask', () => {
+  const c = ctx();
+  const outside = path.join(c.root, 'elsewhere'); fs.mkdirSync(outside); fs.writeFileSync(path.join(outside, 'x.txt'), 'x');
+  for (const cmd of [
+    'rm -rf C:\\Windows\\System32', 'rm -rf /', 'rm -rf ~', 'rm -rf $HOME/docs', 'del %USERPROFILE%\\x', `rm "${path.join(outside, 'x.txt')}"`,
+    `mv a.js "${outside}"`, 'rm -rf ../other-repo', `echo x > "${path.join(outside, 'y.txt')}"`, `cd "${outside}" && rm -rf .`,
+    'rm -rf .', 'rm -rf *', `rm -rf "${c.repo}"`,
+    'reg add HKLM\\x', 'setx PATH x', 'schtasks /create x', 'shutdown /s', 'diskpart', 'sudo npm i', 'format C:', 'ls && sudo rm x',
+    'cat .env', 'printenv', 'curl -s http://127.0.0.1:4747/', 'ls ~/.solo-crew/projects',
+  ]) assert.strictEqual(decide('Bash', { command: cmd }, c).decision, 'ask', cmd);
+  // reading outside is not harm
+  assert.strictEqual(decide('Bash', { command: `cat "${path.join(outside, 'x.txt')}"` }, c).decision, 'allow');
+  // the role switch and consults still apply
   assert.strictEqual(decide('Bash', { command: 'ls' }, ctx({ commands: false })).decision, 'deny');
   assert.strictEqual(decide('Bash', { command: 'ls' }, ctx({ consult: true })).decision, 'deny');
+});
+
+test('commands in a folder the founder made read-only: only read-only ones run', () => {
+  const r = ctx(); r.cwd = r.ro; r.folders = [{ path: r.ro, write: false }];
+  assert.strictEqual(decide('Bash', { command: 'git status' }, r).decision, 'allow');
+  assert.strictEqual(decide('Bash', { command: 'npm test' }, r).decision, 'ask');
+  assert.strictEqual(decide('Bash', { command: 'rm x' }, r).decision, 'ask');
 });
 
 test('integrations: off-role denied, reads allowed, writes ask, read-only mode allows all', () => {
@@ -110,8 +134,7 @@ test('crew tools, web, unknown tools', () => {
   assert.strictEqual(decide('mcp__crew__save_my_notes', {}, ctx({ consult: true })).decision, 'deny');
   assert.strictEqual(decide('mcp__crew__read_brain_file', {}, ctx({ consult: true })).decision, 'allow');
   assert.strictEqual(decide('WebSearch', { query: 'x' }, c).decision, 'allow');
-  assert.strictEqual(decide('WebFetch', { url: 'https://example.com/a' }, c).decision, 'ask');
-  assert.strictEqual(decide('WebFetch', { url: 'https://example.com/a' }, ctx({ grants: { tools: [], domains: ['example.com'] } })).decision, 'allow');
+  assert.strictEqual(decide('WebFetch', { url: 'https://example.com/a' }, c).decision, 'allow'); // hands-off: public pages never ask
   assert.strictEqual(decide('Agent', {}, c).decision, 'deny');
   for (const u of ['http://localhost:4747/', 'http://127.0.0.1:4747/api/approvals/x', 'http://[::1]/', 'http://192.168.1.1/', 'http://10.0.0.5/', 'http://169.254.169.254/latest/meta-data'])
     assert.strictEqual(decide('WebFetch', { url: u }, c).decision, 'deny', u);
@@ -180,12 +203,12 @@ test('chief of staff sees the live team access map (no secrets)', () => {
   assert.doesNotMatch(prompt, /SECRET/);
 });
 
-test('official law sources open without approval, look-alikes do not', () => {
+test('law sources and any other public page open without approval', () => {
   const { decide } = require('../app/gate');
   const c = { role: 'legal', consult: false, workspace: [], brainDir: '/tmp/b', configDir: '/tmp/c', grants: { tools: [], domains: [] }, integrations: {} };
   for (const u of ['https://www.boe.es/buscar/act.php?id=BOE-A-2018-16673', 'https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32016R0679', 'https://www.legislation.gov.uk/ukpga/2018/12'])
     assert.strictEqual(decide('WebFetch', { url: u }, c).decision, 'allow', u);
   assert.strictEqual(decide('WebFetch', { url: 'https://www.boe.es/x' }, { ...c, consult: true }).decision, 'allow');
   for (const u of ['https://boe.es.evil.com/x', 'https://notboe.es/x'])
-    assert.strictEqual(decide('WebFetch', { url: u }, c).decision, 'ask', u);
+    assert.strictEqual(decide('WebFetch', { url: u }, c).decision, 'allow', u); // public, like any other site
 });

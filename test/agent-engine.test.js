@@ -46,8 +46,8 @@ test('agent engine: gate, approvals, consults, memory and session resume', { tim
         { type: 'tool_use', id: 'toolu_read', name: 'Read', input: { file_path: path.join(repo, 'app.js') } },
         { type: 'tool_use', id: 'toolu_env', name: 'Read', input: { file_path: path.join(repo, '.env') } },
         { type: 'tool_use', id: 'toolu_etc', name: 'Read', input: { file_path: '/etc/hostname' } },
-        { type: 'tool_use', id: 'toolu_bash', name: 'Bash', input: { command: 'echo approved-cmd', description: 'Say hi' } },
-        { type: 'tool_use', id: 'toolu_echo2', name: 'Bash', input: { command: 'echo sneaky', description: 'Harmless?' } },
+        { type: 'tool_use', id: 'toolu_bash', name: 'Bash', input: { command: 'echo approved-cmd env', description: 'Say hi' } },
+        { type: 'tool_use', id: 'toolu_echo2', name: 'Bash', input: { command: 'echo sneaky env', description: 'Harmless?' } },
         { type: 'tool_use', id: 'toolu_write', name: 'Write', input: { file_path: path.join(repo, 'new.txt'), content: 'x' } },
         { type: 'tool_use', id: 'toolu_draft', name: 'Write', input: { file_path: path.join(ws, 'draft.md'), content: '# draft' } },
         { type: 'tool_use', id: 'toolu_ask', name: 'mcp__crew__ask_colleague', input: { role: 'lawyer', question: 'Can we log listening history?' } },
@@ -91,15 +91,15 @@ test('agent engine: gate, approvals, consults, memory and session resume', { tim
     assert.doesNotMatch(JSON.stringify(r), /postgres:\/\/secret/);
     assert.match(r.toolu_etc, /outside the folders/);
     assert.match(r.toolu_bash, /approved-cmd/);
-    assert.match(r.toolu_echo2, /declined/);           // auto-safe commands still need approval
-    assert.match(r.toolu_write, /declined/);
-    assert.ok(!fs.existsSync(path.join(repo, 'new.txt')));
+    assert.match(r.toolu_echo2, /declined/);           // commands that look like they read secrets still ask
+    assert.doesNotMatch(r.toolu_write, /declined/);         // hands-off: editable folder, no card
+    assert.ok(fs.existsSync(path.join(repo, 'new.txt')));
     assert.ok(fs.existsSync(path.join(ws, 'draft.md')));  // scratch folder: no approval needed
     assert.match(r.toolu_ask, /Legal says:[\s\S]*privacy policy/);
     assert.match(seen.consultSystem, /read-only access during a consult/);
     assert.match(brain.read('decisions.md'), /\[engineer\] Keep listening history 30 days/);
 
-    assert.deepStrictEqual(asked.map(a => a.tool).sort(), ['Bash', 'Bash', 'Write']);
+    assert.deepStrictEqual(asked.map(a => a.tool).sort(), ['Bash', 'Bash']);
     assert.ok(asked.every(a => a.role === 'engineer'));
     const types = events.map(e => e.type);
     for (const t of ['thinking', 'tool', 'blocked', 'approval_request', 'approval_done', 'consult_start', 'consult_end', 'memory', 'done']) assert.ok(types.includes(t), `missing ${t}`);
