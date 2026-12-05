@@ -445,3 +445,18 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--ink); flex
 .team-card .card-actions { display: flex; gap: 8px; margin-top: 4px; }
 .setup-card { max-width: 760px; }
 .preset-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+
+/* project switcher */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.project-bar { position: relative; display: flex; align-items: center; gap: 8px; margin: 2px 12px 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.project-bar select { flex: 1; min-width: 0; border: 0; background: transparent; font-weight: 600; padding: 2px 0; }
+.proj-more { padding: 2px 8px; border-color: transparent; }
+.proj-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--muted); }
+.proj-dot[data-c="0"] { background: #e4572e; } .proj-dot[data-c="1"] { background: #29335c; }
+.proj-dot[data-c="2"] { background: #f3a712; } .proj-dot[data-c="3"] { background: #a8c686; }
+.proj-dot[data-c="4"] { background: #669bbc; } .proj-dot[data-c="5"] { background: #8e44ad; }
+.proj-dot[data-c="6"] { background: #16a085; } .proj-dot[data-c="7"] { background: #d35400; }
+.project-menu { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 20; display: flex; flex-direction: column; gap: 2px; padding: 6px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--raised, var(--panel)); box-shadow: 0 8px 24px rgba(0, 0, 0, .15); }
+.project-menu .ghost { justify-content: flex-start; border-color: transparent; }
+.scope-line { font-size: 12.5px; margin-top: 4px; }
+.scope-line.warn { color: var(--attention, #b45309); }

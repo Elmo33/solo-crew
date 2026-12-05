@@ -117,10 +117,13 @@ function describeSchedule(s = {}) {
 }
 
 class Automations {
-  constructor({ config, brain, crew, roles, log = () => {}, onEvent = () => {} }) {
-    Object.assign(this, { config, brain, crew, roles, log, onEvent });
-    this.file = path.join(config.dir, 'automations.json');
-    this.logFile = path.join(config.dir, 'automation-runs.jsonl');
+  // project: the project id these automations belong to (each project has its
+  // own list and run log). Without one, the old single-project files are used.
+  constructor({ config, brain, crew, roles, project = null, log = () => {}, onEvent = () => {} }) {
+    Object.assign(this, { config, brain, crew, roles, project, log, onEvent });
+    const suffix = project ? `-${project}` : '';
+    this.file = path.join(config.dir, `automations${suffix}.json`);
+    this.logFile = path.join(config.dir, `automation-runs${suffix}.jsonl`);
     this.running = new Set();
     this.queue = Promise.resolve();
     this.timer = null;

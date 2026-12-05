@@ -18,6 +18,7 @@ const { brainContext, handleBrainTool, normalizeRole, CONSULT_PROTOCOL, MEMORY_R
 const { Memory } = require('./memory');
 const { brainReadPolicy } = require('./attachments');
 const { vercelTools } = require('./vercel-tools');
+const { UNSCOPED_TYPES } = require('./scope');
 const { promptNote, filesSection } = require('./attachments');
 
 let sdkPromise;
@@ -49,14 +50,31 @@ const SECURITY_RULES = `## Safety rules (non-negotiable)
 - Some actions need the founder's approval; they'll see a card and decide. If something is denied, accept it and suggest an alternative; never try to work around a denial.
 - Prefer read-only investigation first. Before a destructive or irreversible action (deleting data, force-pushing, dropping tables, production deploys), explain what and why, and only then do it.`;
 
-function accessSummary({ access, integrations, workspace }) {
+// How an integration is limited to the active project, in words for the prompt.
+// The gate enforces it; this only tells the agent so it doesn't waste calls.
+function scopeText(it) {
+  const s = it.scope;
+  if (it.type === 'github') return s?.repos?.length ? `only ${s.repos.join(', ')}` : 'no repos set for this project yet, so every call is refused';
+  if (it.type === 'neon') return s?.projectId ? `only Neon project ${s.projectId} (always pass project_id)` : 'no Neon project set for this project yet, so every call is refused';
+  if (it.type === 'vercel') return s?.projectId ? `only Vercel project ${s.projectId}` : 'no Vercel project set for this project yet, so every call is refused';
+  if (UNSCOPED_TYPES.has(it.type)) return 'not limited to this project: act only for this project';
+  return null;
+}
+
+function accessSummary({ access, integrations, workspace, project }) {
   const lines = [];
+  if (project) lines.push(`- Project: **${project.name}**. You only see this project's brain, files and chats; other projects are invisible to you.`);
   if (access.folders.length) {
     for (const f of access.folders) lines.push(`- Folder \`${f.path}\`: read${f.write ? ' + edit (each edit needs the founder\'s approval unless they chose "always")' : ' only'}`);
   } else lines.push('- No project folders are linked to you. If you need code or files, ask the founder to link a folder (Integrations page) or paste the relevant part.');
   lines.push(`- Your own scratch folder \`${workspace}\`: save drafts and generated files here freely.`);
   lines.push(access.commands ? '- You may run shell commands; the founder approves each one.' : '- You cannot run shell commands.');
-  if (integrations.length) for (const it of integrations) lines.push(`- Integration \`${it.id}\` (${it.label}): ${it.readonly ? 'read-only' : 'read freely; changes need approval'}`);
+  if (integrations.length) {
+    for (const it of integrations) {
+      const sc = scopeText(it);
+      lines.push(`- Integration \`${it.id}\` (${it.label}): ${it.readonly ? 'read-only' : 'read freely; changes need approval'}${sc ? `; ${sc}` : ''}`);
+    }
+  }
   else lines.push('- No integrations (GitHub, Neon, Vercel…) are enabled for you.');
   lines.push('- Web search is available; opening a new website needs approval the first time.');
   return `## Your access\n${lines.join('\n')}`;
@@ -96,9 +114,22 @@ function labelFor(tool, input, cwd) {
   }
 }
 
+// The gate's view of a role's integrations. Every entry carries its type and
+// scope: an entry without a type would skip the resource-scope check.
+function gateIntegrations(integrations) {
+  const vercel = integrations.find(i => i.type === 'vercel');
+  return Object.fromEntries([
+    ...integrations.filter(i => i.type !== 'vercel').map(i => [i.id, { type: i.type, readonly: i.readonly, label: i.label, scope: i.scope || null }]),
+    ...(vercel ? [['__vercel', { type: 'vercel', readonly: true, label: vercel.label, scope: vercel.scope || null }]] : []),
+  ]);
+}
+
 class AgentCrew {
-  constructor({ roles, brain, config, approvals, memory, usage, model, maxTurns = 40 }) {
-    Object.assign(this, { roles, brain, config, approvals, model, maxTurns, usage: usage || null, memory: memory || new Memory(brain) });
+  // config: a ProjectConfig (config.forProject(id)), so access, grants and
+  // scope all belong to the active project. dataRoot: ~/.solo-crew; the gate
+  // keeps agents out of everything in it except this project and me/.
+  constructor({ roles, brain, config, approvals, memory, usage, model, maxTurns = 40, dataRoot = null }) {
+    Object.assign(this, { roles, brain, config, approvals, model, maxTurns, dataRoot, usage: usage || null, memory: memory || new Memory(brain) });
     this.busy = new Set();
     this.controllers = new Map(); // roleId -> AbortController of the running message
     this.winding = new Map();     // roleId -> promise of the latest run (incl. stopped ones)
@@ -135,7 +166,7 @@ class AgentCrew {
           ? { [it.headerName]: it.secret } : auth;
         servers[it.id] = { type: 'http', url: it.url, headers };
       } else if (it.type === 'vercel' && !servers.vercel_builtin) {
-        servers.vercel_builtin = sdk.createSdkMcpServer({ name: 'vercel_builtin', version: '1.0.0', tools: vercelTools({ tool: sdk.tool, z: sdk.z, token: it.secret, teamId: it.teamId }) });
+        servers.vercel_builtin = sdk.createSdkMcpServer({ name: 'vercel_builtin', version: '1.0.0', tools: vercelTools({ tool: sdk.tool, z: sdk.z, token: it.secret, teamId: it.teamId, scope: it.scope || null }) });
       }
     }
     return servers;
@@ -194,7 +225,7 @@ class AgentCrew {
     const parts = [];
     if (a.folders.length) parts.push(`folders: ${a.folders.map(f => `${f.path}${f.write ? ' (can edit)' : ' (read-only)'}`).join(', ')}`);
     if (a.commands) parts.push('can run commands (with approval)');
-    if (ints.length) parts.push(`services: ${ints.map(i => `${i.id}${i.readonly ? ' (read-only)' : ''}`).join(', ')}`);
+    if (ints.length) parts.push(`services: ${ints.map(i => `${i.id}${i.readonly ? ' (read-only)' : ''}${i.scope?.repos?.length ? ` [${i.scope.repos.join(', ')}]` : i.scope?.projectId ? ` [${i.scope.projectId}]` : ''}`).join(', ')}`);
     return parts.length ? parts.join('; ') : 'brain and web only';
   }
 
@@ -214,7 +245,7 @@ class AgentCrew {
     const parts = [
       role.prompt,
       consult ? CONSULT_PROTOCOL + '\nYou have read-only access during a consult.' : AGENT_PROTOCOL,
-      accessSummary({ access, integrations, workspace }),
+      accessSummary({ access, integrations, workspace, project: this.brain.project }),
       SECURITY_RULES,
       consult ? '' : this.teamSection(roleId),
       filesSection(this.brain, roleId),
@@ -240,12 +271,10 @@ class AgentCrew {
 
     const gateCtx = () => ({
       role: roleId, consult: Boolean(consult), cwd, workspace,
-      folders: access.folders, brainRoot: this.brain.root, configDir: this.config.dir,
+      project: this.brain.project || null,
+      folders: access.folders, brainRoot: this.brain.root, meRoot: this.brain.meRoot, dataRoot: this.dataRoot, configDir: this.config.dir,
       commands: access.commands,
-      integrations: Object.fromEntries([
-        ...integrations.filter(i => i.type !== 'vercel').map(i => [i.id, { readonly: i.readonly, label: i.label }]),
-        ...(integrations.some(i => i.type === 'vercel') ? [['__vercel', { readonly: true }]] : []),
-      ]),
+      integrations: gateIntegrations(integrations),
       grants: this.config.grants(roleId),
       brainReadPolicy: abs => brainReadPolicy(this.brain, roleId, abs),
     });
@@ -478,4 +507,4 @@ function friendlyError(code) {
   return map[code] || `Claude error: ${code}`;
 }
 
-module.exports = { AgentCrew, agentEnv, labelFor, AGENT_PROTOCOL };
+module.exports = { AgentCrew, agentEnv, labelFor, AGENT_PROTOCOL, gateIntegrations };

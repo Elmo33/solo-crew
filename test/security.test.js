@@ -45,11 +45,14 @@ test('reads: inside linked folders and brain allowed, outside denied', () => {
   assert.strictEqual(decide('Read', {}, c).decision, 'deny'); // Read needs an explicit file
 });
 
-test('symlinks cannot escape a linked folder', () => {
+test('symlinks cannot escape a linked folder', t => {
   const c = ctx();
   const outside = path.join(c.root, 'outside'); fs.mkdirSync(outside);
   fs.writeFileSync(path.join(outside, 'secret.txt'), 'x');
-  fs.symlinkSync(outside, path.join(c.repo, 'link'));
+  try { fs.symlinkSync(outside, path.join(c.repo, 'link'), 'junction'); } catch (e) {
+    if (e.code === 'EPERM') return t.skip('this account may not create links');
+    throw e;
+  }
   assert.strictEqual(decide('Read', { file_path: path.join(c.repo, 'link', 'secret.txt') }, c).decision, 'deny');
   assert.strictEqual(decide('Write', { file_path: path.join(c.repo, 'link', 'new.txt'), content: 'x' }, c).decision, 'deny');
 });
@@ -116,7 +119,9 @@ test('crew tools, web, unknown tools', () => {
   assert.strictEqual(local.risk, 'danger');
   assert.match(local.warning, /solo-crew itself/);
   assert.strictEqual(decide('mcp__vercel_builtin__list_projects', {}, c).decision, 'deny');
-  assert.strictEqual(decide('mcp__vercel_builtin__list_projects', {}, ctx({ integrations: { __vercel: {} } })).decision, 'allow');
+  // Vercel without a project scope fails closed (like GitHub without repos)
+  assert.strictEqual(decide('mcp__vercel_builtin__list_projects', {}, ctx({ integrations: { __vercel: {} } })).decision, 'deny');
+  assert.strictEqual(decide('mcp__vercel_builtin__list_projects', {}, ctx({ integrations: { __vercel: { scope: { projectId: 'prj_1' } } } })).decision, 'allow');
 });
 
 test('config: secrets file is private, secrets never listed, reserved ids avoided', () => {

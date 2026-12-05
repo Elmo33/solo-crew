@@ -27,6 +27,7 @@ const ALIASES = {
 };
 
 function parseFrontmatter(src) {
+  src = src.replace(/\r\n/g, '\n'); // Windows checkouts (core.autocrlf) use CRLF
   const m = src.match(/^---\n([\s\S]*?)\n---\n?/);
   if (!m) return { meta: {}, body: src };
   const meta = {};
@@ -185,12 +186,14 @@ function brainContext(brain, roleId, roles) {
   const decisions = brain.tail('decisions.md', 40).trim();
   const privateRules = brain.read('private.md').split('\n').filter(l => !/^\s*>/.test(l)).join('\n').trim();
   const others = sharedFiles(brain, Object.keys(roles)).filter(f => f.role !== roleId).slice(0, 15);
+  // founder.md lives in the shared me/ folder: the same founder in every project.
+  const founder = brain.meRoot ? brain.read('founder.md').split('\n').filter(l => !/^\s*>/.test(l)).join('\n').trim() : '';
   return `# Company brain (live, shared by the whole team)
 
 <company.md>
 ${brain.read('company.md').trim() || '(empty: suggest the founder fills it in with the Chief of Staff)'}
 </company.md>
-
+${founder ? `\n<founder.md (the founder, same in every project)>\n${founder}\n</founder.md>\n` : ''}
 <private.md (what must NOT be written to shared memory)>
 ${privateRules || '(no private topics listed)'}
 </private.md>
