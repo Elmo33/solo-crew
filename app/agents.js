@@ -42,7 +42,11 @@ function loadRoles(agentsDir) {
   for (const file of fs.readdirSync(agentsDir).filter(f => f.endsWith('.md') && !f.startsWith('_'))) {
     const { meta, body } = parseFrontmatter(fs.readFileSync(path.join(agentsDir, file), 'utf8'));
     const id = meta.name || file.replace(/\.md$/, '');
-    const extra = ROLE_META[id] || { title: id, icon: '🤖', group: 'Other' };
+    // Built-ins get their look from ROLE_META; custom specialists from their own frontmatter.
+    const extra = ROLE_META[id] || {
+      title: meta.title || id, icon: meta.icon || '🤖', group: meta.group || 'Other',
+      ...(meta.tagline ? { tagline: meta.tagline } : {}),
+    };
     roles[id] = {
       id, tagline: (meta.description || '').split('. ')[0].replace(/\.$/, ''), ...extra,
       description: meta.description || '',

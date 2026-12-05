@@ -18,6 +18,7 @@
       <button id="todayBtn" class="ghost">🏠 Today <span id="todayBadge" class="badge" hidden></span></button>
       <button id="pipelineBtn" class="ghost">🤝 Pipeline</button>
       <button id="autoBtn" class="ghost">⏱ Automations</button>
+      <button id="teamBtn" class="ghost">👥 Team</button>
     </div>
     <nav id="roles" aria-label="Specialists"></nav>
     <div class="side-foot">
@@ -138,6 +139,20 @@
       </header>
       <div id="autoBody" class="settings"></div>
     </section>
+    <section id="teamView" hidden>
+      <header class="chat-head">
+        <button class="ghost icon-btn menu-btn" aria-label="Show specialists">☰</button>
+        <div class="who">
+          <span class="head-avatar">👥</span>
+          <div>
+            <h1>Your team</h1>
+            <p class="muted small">Switch on the specialists you need, or create your own.</p>
+          </div>
+        </div>
+        <button id="newSpecialistBtn" class="primary">＋ Create a specialist</button>
+      </header>
+      <div id="teamBody" class="settings"></div>
+    </section>
     <section id="memoryView" hidden>
       <header class="chat-head">
         <button id="menuBtn4" class="ghost icon-btn" aria-label="Show specialists">☰</button>
@@ -169,6 +184,7 @@
   </main>
 
  <div id="toasts" aria-live="polite"></div>
+  <div id="setupModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="setupTitle"></div>
   <div id="approvalModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="approvalTitle"></div>
 
   <script src="/markdown.js"></script>

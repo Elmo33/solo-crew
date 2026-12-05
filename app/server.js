@@ -49,11 +49,14 @@ const HOST = process.env.CREW_HOST || '127.0.0.1';
 
 const brain = new Brain(HOME, path.join(ROOT, 'templates', 'company'));
 const seeded = brain.seed();
-const roles = loadRoles(path.join(ROOT, 'agents'));
+const roles = {}; // the live team, filled by team.apply() below
 const config = new Config();
 const approvals = new Approvals({ onEvent: ev => broadcast(ev) });
 const memory = new Memory(brain);
 const memoryCreated = memory.init(); // only creates missing files; never changes existing ones
+const { Team } = require('./team');
+const team = new Team({ agentsDir: path.join(ROOT, 'agents'), brain, config });
+team.apply(roles);
 const usage = new Usage(config);
 const business = new Business(brain, memory);
 
@@ -392,6 +395,26 @@ const server = http.createServer(async (req, res) => {
         res.end();
       }
       return;
+    }
+
+    // ---- your team: which specialists are on, and custom ones
+    if (p === '/api/team') {
+      if (req.method === 'GET') return send(res, 200, { roles: team.list(), configured: team.configured(), presets: team.presets() });
+      if (req.method === 'PUT') {
+        const { enabled } = await readBody(req);
+        team.setEnabled(Array.isArray(enabled) ? enabled.map(String) : []);
+        team.apply(roles);
+        return send(res, 200, { roles: team.list() });
+      }
+    }
+    if (p === '/api/team/custom' && req.method === 'POST') {
+      const id = team.saveCustom(await readBody(req));
+      team.apply(roles);
+      return send(res, 200, { id, roles: team.list() });
+    }
+    if ((m = p.match(/^\/api\/team\/custom\/([a-z0-9-]+)$/))) {
+      if (req.method === 'PATCH') { team.saveCustom(await readBody(req), m[1]); team.apply(roles); return send(res, 200, { roles: team.list() }); }
+      if (req.method === 'DELETE') { team.removeCustom(m[1]); team.apply(roles); return send(res, 200, { roles: team.list() }); }
     }
 
     // ---- live events (approvals, alerts, automation runs) for every open window

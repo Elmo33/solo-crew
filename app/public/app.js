@@ -94,6 +94,7 @@ function saveExpanded() { localStorage.setItem('crew.expanded', JSON.stringify([
 async function refreshRoles() {
   state.roles = await api('/api/roles');
   state.byId = Object.fromEntries(state.roles.map(r => [r.id, r]));
+  if (state.current && !state.byId[state.current]) { state.current = 'chief-of-staff'; state.thread = null; } // that specialist was switched off
   await Promise.all([...expanded].filter(r => state.byId[r]).map(loadThreads));
   renderRoles();
   if (state.current) renderHints();
@@ -474,7 +475,7 @@ function showView(v) {
   $('#integrationsView').hidden = v !== 'integrations';
   $('#memoryView').hidden = v !== 'memory';
   $('#memoryBtn').classList.toggle('active', v === 'memory');
-  for (const k of ['today', 'pipeline', 'auto']) {
+  for (const k of ['today', 'pipeline', 'auto', 'team']) {
     $(`#${k}View`).hidden = v !== k;
     $(`#${k}Btn`).classList.toggle('active', v === k);
   }
@@ -837,6 +838,116 @@ async function toggleSettings() {
 }
 $('#todayBtn').addEventListener('click', openToday);
 $('#refreshToday').addEventListener('click', renderToday);
+
+// ------------------------------------------------------------------ Team
+const teamUi = { data: null, editing: null };
+async function openTeam() {
+  if (!(await confirmLeaveBrain())) return;
+  showView('team');
+  document.body.classList.remove('nav-open');
+  teamUi.data = await api('/api/team');
+  renderTeam();
+}
+function teamCards(roles, { name = 'team', editable = false } = {}) {
+  const groups = {};
+  for (const r of roles) (groups[r.group] ||= []).push(r);
+  return Object.entries(groups).map(([g, rs]) => `
+    <div class="picker-group-head" data-group="${esc(g)}">${esc(g)}</div>
+    <div class="team-grid">${rs.map(r => `
+      <label class="team-card" data-group="${esc(r.group)}">
+        <input type="checkbox" name="${name}" value="${esc(r.id)}"${r.enabled ? ' checked' : ''}${r.required ? ' disabled checked' : ''}>
+        <span class="head-avatar">${esc(r.icon)}</span>
+        <span class="meta"><b>${esc(r.title)}${r.custom ? ' <span class="pill">custom</span>' : ''}${r.required ? ' <span class="pill">always on</span>' : ''}</b><span>${esc(r.tagline)}</span>
+          ${editable && r.custom ? `<span class="card-actions"><button type="button" class="link" data-edit-spec="${esc(r.id)}">Edit</button><button type="button" class="link" data-delete-spec="${esc(r.id)}">Delete</button></span>` : ''}</span>
+      </label>`).join('')}</div>`).join('');
+}
+function specialistForm(e) {
+  const groups = ['Lead', 'Product', 'Engineering', 'Growth', 'Business', 'Other'];
+  return `<form class="form-card" id="specForm">
+    <h3>${e.id ? `Edit ${esc(e.title)}` : 'Create a specialist'}</h3>
+    <p class="muted small">Anyone your company needs: a community manager, a recruiter, a data analyst, a grant writer, a "music industry insider"… It gets the shared brain, colleagues, memory and tools like every other specialist.</p>
+    <div class="form-grid">
+      <label class="field">Name<input name="title" value="${esc(e.title || '')}" placeholder="Community manager" required></label>
+      <label class="field">Icon (one emoji)<input name="icon" value="${esc(e.icon || '')}" placeholder="🎧" maxlength="4"></label>
+      <label class="field">Group<select name="group">${groups.map(g => `<option${(e.group || 'Other') === g ? ' selected' : ''}>${g}</option>`).join('')}</select></label>
+    </div>
+    <label class="field">One-line description<input name="tagline" value="${esc(e.tagline || '')}" placeholder="Discord, Reddit and fan community, moderation"></label>
+    <label class="field">Job description: what it does, how it works, what it never does
+      <textarea name="prompt" rows="8" required placeholder="You run our community on Discord and Reddit. You draft announcements, answer recurring questions, spot power users and collect feedback for the product manager. You keep a friendly, honest tone and never promise features or dates.">${esc(e.prompt || '')}</textarea></label>
+    <div class="form-actions"><button type="button" class="ghost" data-cancel-spec>Cancel</button><button class="primary">${e.id ? 'Save' : 'Create'}</button></div>
+  </form>`;
+}
+function renderTeam() {
+  const d = teamUi.data;
+  $('#teamBody').innerHTML = `${teamUi.editing ? specialistForm(teamUi.editing) : ''}
+    <p class="intro">Only switched-on specialists appear in the sidebar, in automations and as colleagues. Switching one off keeps its notes, chats and files; switch it back on any time. The Chief of Staff is always on.</p>
+    <form id="teamForm">${teamCards(d.roles, { editable: true })}
+      <div class="form-actions"><button class="primary">Save team</button></div></form>`;
+}
+$('#teamBody').addEventListener('click', async e => {
+  const t = e.target.closest('button');
+  if (!t) return;
+  if (t.dataset.editSpec) { e.preventDefault(); teamUi.editing = teamUi.data.roles.find(r => r.id === t.dataset.editSpec); renderTeam(); $('#teamBody').scrollTop = 0; return; }
+  if (t.dataset.deleteSpec) {
+    e.preventDefault();
+    if (!confirm('Delete this specialist? Its notes and chats stay in the brain folder.')) return;
+    teamUi.data.roles = (await api(`/api/team/custom/${t.dataset.deleteSpec}`, { method: 'DELETE' })).roles;
+    await refreshRoles(); renderTeam(); return;
+  }
+  if (t.matches('[data-cancel-spec]')) { teamUi.editing = null; renderTeam(); }
+});
+$('#teamBody').addEventListener('submit', async e => {
+  e.preventDefault();
+  try {
+    if (e.target.id === 'specForm') {
+      const body = Object.fromEntries(new FormData(e.target));
+      const out = teamUi.editing.id
+        ? await api(`/api/team/custom/${teamUi.editing.id}`, { method: 'PATCH', body: JSON.stringify(body) })
+        : await api('/api/team/custom', { method: 'POST', body: JSON.stringify(body) });
+      teamUi.data.roles = out.roles;
+      toast(teamUi.editing.id ? 'Saved' : `${body.title} joined the team`);
+      teamUi.editing = null;
+    } else {
+      const enabled = [...e.target.querySelectorAll('input[name=team]:checked')].map(i => i.value);
+      teamUi.data.roles = (await api('/api/team', { method: 'PUT', body: JSON.stringify({ enabled }) })).roles;
+      toast('Team saved');
+    }
+    await refreshRoles();
+    renderTeam();
+  } catch (err) { toast(err.message, true); }
+});
+$('#newSpecialistBtn').addEventListener('click', async () => { if ($('#teamView').hidden) await openTeam(); teamUi.editing = {}; renderTeam(); $('#specForm [name=title]')?.focus(); });
+$('#teamBtn').addEventListener('click', openTeam);
+
+// First run: pick the team before anything else.
+async function maybeSetup() {
+  const d = await api('/api/team');
+  if (d.configured) return;
+  const modal = $('#setupModal');
+  const render = selected => {
+    modal.innerHTML = `<div class="modal-card setup-card" data-group="Lead">
+      <h2 id="setupTitle">Who's on your team?</h2>
+      <p class="muted small">Pick the specialists you actually need. The Chief of Staff (your right hand) is always there. You can change this or create your own specialists any time under 👥 Team.</p>
+      <div class="preset-row">${d.presets.map(p => `<button class="ghost" data-preset="${esc(p.key)}" title="${esc(p.blurb)}">${esc(p.label)}</button>`).join('')}</div>
+      <form id="setupForm">${teamCards(d.roles.map(r => ({ ...r, enabled: selected.includes(r.id) })), { name: 'setup' })}
+        <div class="modal-actions"><button class="primary">Start with this team</button></div></form>
+    </div>`;
+    modal.hidden = false;
+  };
+  render(d.roles.map(r => r.id));
+  modal.onclick = e => {
+    const p = e.target.closest('[data-preset]');
+    if (p) render(d.presets.find(x => x.key === p.dataset.preset).roles);
+  };
+  modal.onsubmit = async e => {
+    e.preventDefault();
+    const enabled = [...modal.querySelectorAll('input[name=setup]:checked')].map(i => i.value);
+    await api('/api/team', { method: 'PUT', body: JSON.stringify({ enabled }) });
+    modal.hidden = true;
+    await refreshRoles();
+    toast('Team ready');
+  };
+}
 
 // ------------------------------------------------------------- Pipeline
 const pipe = { data: null, editing: null };
@@ -1491,6 +1602,7 @@ $('#backBtn2').addEventListener('click', () => selectRole(state.current));
   if (state.current) await loadThreads(state.current).catch(() => {});
   connectEvents();
   openToday(); // start on the overview
+  maybeSetup().catch(() => {});
   setInterval(() => { if (!document.hidden) renderRoles(); }, 60000); // keep "5m ago" fresh
 })().catch(e => {
   document.body.innerHTML = `<p class="fatal">Could not start: ${esc(e.message)}</p>`;
