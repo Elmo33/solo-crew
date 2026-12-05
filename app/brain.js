@@ -105,6 +105,18 @@ class Brain {
     return (this.read(`inbox/${role}.md`).match(/^\s*- \[ \]/gm) || []).length;
   }
 
+  // Open tasks of a role's inbox, parsed: { raw, date, from, text }. `raw` is
+  // the exact line, used to close it. Older doubled prefixes are hidden.
+  inboxItems(role) {
+    return this.read(`inbox/${role}.md`).split('\n').filter(l => /^\s*- \[ \]/.test(l)).map(raw => {
+      let text = raw.replace(/^\s*- \[ \]\s*/, '');
+      const m = text.match(/^(\d{4}-\d{2}-\d{2})\s+from\s+([a-z][a-z-]*):\s*/i);
+      if (m) text = text.slice(m[0].length);
+      while (m && text.startsWith(`${m[1]} from ${m[2]}:`)) text = text.slice(`${m[1]} from ${m[2]}:`.length).trim();
+      return { raw, date: m ? m[1] : null, from: m ? m[2] : null, text };
+    });
+  }
+
   isUnfilled() {
     const c = this.read('company.md');
     return !c || (c.match(/TODO/g) || []).length > 10;

@@ -15,17 +15,13 @@
       <span class="logo">solo-crew<span class="sub">your one-person company</span></span>
     </div>
     <div id="projectBar" class="project-bar">
-      <span id="projectDot" class="proj-dot" aria-hidden="true"></span>
-      <label class="sr-only" for="projectSelect">Project</label>
-      <select id="projectSelect" title="Switch project"></select>
-      <button id="projectMenuBtn" class="ghost proj-more" title="New project, rename, archive" aria-haspopup="true">⋯</button>
-      <div id="projectMenu" class="project-menu" hidden>
-        <button class="ghost" data-proj="new">＋ New project</button>
-        <button class="ghost" data-proj="rename">Rename this project</button>
-        <button class="ghost" data-proj="folders">Linked folders (auto-select)</button>
-        <button class="ghost" data-proj="archive">Archive another project…</button>
-        <button class="ghost" data-proj="where">Where is my data?</button>
-      </div>
+      <button id="projectBtn" class="ghost project-btn" aria-haspopup="menu" aria-expanded="false" title="Switch project (Ctrl+O opens a folder)">
+        <span id="projectDot" class="proj-dot" aria-hidden="true"></span>
+        <span id="projectName" class="proj-name"></span>
+        <span class="caret" aria-hidden="true">▾</span>
+      </button>
+      <div id="projectMenu" class="project-menu" role="menu" hidden></div>
+      <div id="rowMenu" class="project-menu row-menu" role="menu" hidden></div>
     </div>
     <div class="top-nav">
       <button id="todayBtn" class="ghost">🏠 Today <span id="todayBadge" class="badge" hidden></span></button>
@@ -38,12 +34,18 @@
       <button id="brainBtn" class="ghost">🧠 Company brain</button>
       <button id="memoryBtn" class="ghost">🧩 Shared memory <span id="memoryBadge" class="badge" hidden></span></button>
       <button id="integrationsBtn" class="ghost">🔌 Integrations &amp; access</button>
+      <div class="help-wrap">
+        <button id="helpBtn" class="ghost" aria-haspopup="menu">❔ Help</button>
+        <div id="helpMenu" class="project-menu help-menu" role="menu" hidden>
+          <button class="ghost" data-help="where" role="menuitem">Where is my data?</button>        </div>
+      </div>
       <div id="providerInfo" class="muted small"></div>
     </div>
   </aside>
 
   <main id="main">
     <div id="banner" class="banner" hidden></div>
+    <div id="folderBanner" class="banner warn" hidden></div>
 
     <section id="chatView">
       <header class="chat-head">
@@ -199,6 +201,15 @@
  <div id="toasts" aria-live="polite"></div>
   <div id="setupModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="setupTitle"></div>
   <div id="approvalModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="approvalTitle"></div>
+  <div id="projectModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="projectModalTitle"></div>
+  <div id="welcome" class="welcome" hidden role="dialog" aria-modal="true" aria-labelledby="welcomeTitle">
+    <div class="welcome-card">
+      <h1 id="welcomeTitle">Open a folder to start</h1>
+      <p class="muted">A folder is a project: your team works on it, with its own brain, chats and access. Your data stays outside the folder.</p>
+      <button id="welcomeOpen" class="primary big">📂 Open folder…</button>
+      <p><button id="welcomeSkip" class="linkish">Start without a folder</button></p>
+    </div>
+  </div>
 
   <script src="/markdown.js"></script>
   <script src="/app.js"></script>

@@ -60,6 +60,36 @@ function loadRoles(agentsDir) {
   return Object.fromEntries(Object.entries(roles).sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b)));
 }
 
+// The writers add "YYYY-MM-DD from <role>:" / "YYYY-MM-DD [role]" themselves.
+// Models copy the format they see in inboxes and logs, so strip any prefix they
+// typed (repeatedly): a date with a role marker, or a bare date equal to today.
+function stripPrefix(text, today) {
+  let t = String(text || '').replace(/\s+/g, ' ').trim();
+  for (let prev = null; t !== prev;) {
+    prev = t;
+    t = t.replace(/^-\s*\[[ xX]\]\s*/, '')
+      .replace(/^\d{4}-\d{2}-\d{2}\s*(?:from\s+[a-z][a-z-]*\s*:|\[[a-z][a-z-]*\])\s*/i, '').trim();
+    if (t === prev && today && t.startsWith(`${today} `)) t = t.slice(today.length + 1).trim();
+  }
+  return t;
+}
+
+// Open inbox lines another role sent, matching `match` (case-insensitive).
+const OPEN_FROM = (from) => new RegExp(`^\\s*- \\[ \\] \\d{4}-\\d{2}-\\d{2} from ${from}:`);
+function closeHandoff({ brain, memory, from, to, match, reason }) {
+  const file = `inbox/${to}.md`;
+  const lines = brain.read(file).split('\n');
+  const needle = String(match || '').toLowerCase().trim();
+  if (!needle) return { closed: 0, error: 'Say which task to close (match).' };
+  const hits = lines.map((l, i) => (OPEN_FROM(from).test(l) && l.toLowerCase().includes(needle) ? i : -1)).filter(i => i >= 0);
+  if (!hits.length) return { closed: 0, error: `No open task from ${from} in ${to}'s inbox matched "${match}".` };
+  if (hits.length > 1) return { closed: 0, error: `${hits.length} open tasks from ${from} matched "${match}". Use a more distinctive part of the text.` };
+  const i = hits[0];
+  lines[i] = lines[i].replace('- [ ]', '- [x]') + ` → withdrawn by ${from}${reason ? `: ${reason}` : ''}`;
+  memory.write(file, lines.join('\n'), { by: from, summary: `withdrew task for ${to}: ${lines[i].slice(0, 120)}` });
+  return { closed: 1 };
+}
+
 function normalizeRole(roles, name) {
   const key = String(name || '').toLowerCase().trim().replace(/[\s_]+/g, '-');
   if (roles[key]) return key;
@@ -274,7 +304,12 @@ function toolDefs({ consult }) {
     {
       name: 'handoff',
       description: "Add a task to another role's inbox for later.",
-      parameters: { type: 'object', properties: { role: ROLE_PARAM, task: { type: 'string', description: 'What is needed and why, one or two lines' } }, required: ['role', 'task'] },
+      parameters: { type: 'object', properties: { role: ROLE_PARAM, task: { type: 'string', description: 'What is needed and why, one or two lines. No date or role prefix: it is added for you.' }, supersedes: { type: 'string', description: 'Optional: a distinctive part of an older task YOU sent this role that this one replaces; the old one is closed.' } }, required: ['role', 'task'] },
+    },
+    {
+      name: 'close_handoff',
+      description: "Close a task you handed to another role that is no longer needed (outdated, replaced, or done some other way). Only works on tasks you sent.",
+      parameters: { type: 'object', properties: { role: ROLE_PARAM, match: { type: 'string', description: 'A distinctive part of the task text' }, reason: { type: 'string' } }, required: ['role', 'match'] },
     },
     {
       name: 'add_fact',
@@ -382,11 +417,27 @@ function handleBrainTool(name, input, { brain, memory, roles, roleId, record, no
     case 'handoff': {
       const to = normalizeRole(roles, input.role);
       if (!to) return `No role called "${input.role}".`;
-      const task = String(input.task || '').replace(/\s+/g, ' ').trim();
+      const task = stripPrefix(input.task, today);
+      if (!task) return 'Empty task; nothing handed off.';
       const why = blocked(task); if (why) return refuse(why);
+      let replaced = '';
+      if (input.supersedes && String(input.supersedes).trim()) {
+        const r = closeHandoff({ brain, memory, from: roleId, to, match: input.supersedes, reason: 'replaced by a newer task' });
+        replaced = r.closed ? ' The older task it replaces was closed.' : ` (Older task not closed: ${r.error})`;
+      }
       memory.appendLine(`inbox/${to}.md`, `- [ ] ${today} from ${roleId}: ${task}`, { by: roleId, summary: `task for ${to}: ${task}` });
       record({ type: 'handoff', from: roleId, to, task });
-      return `Added to ${roles[to].title}'s inbox.`;
+      return `Added to ${roles[to].title}'s inbox.${replaced}`;
+    }
+    case 'close_handoff': {
+      const to = normalizeRole(roles, input.role);
+      if (!to) return `No role called "${input.role}".`;
+      const reason = String(input.reason || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+      const why = blocked(reason); if (why) return refuse(why);
+      const r = closeHandoff({ brain, memory, from: roleId, to, match: input.match, reason });
+      if (!r.closed) return r.error;
+      record({ type: 'memory', role: roleId, file: `inbox/${to}.md`, summary: `Closed a task for ${roles[to].title}` });
+      return `Closed in ${roles[to].title}'s inbox.`;
     }
     case 'add_fact': {
       const { added, skipped } = memory.addFacts([{ kind: input.kind, text: input.text }], { role: roleId, via: 'agent' });
@@ -396,7 +447,7 @@ function handleBrainTool(name, input, { brain, memory, roles, roleId, record, no
       return 'Saved to the shared facts.';
     }
     case 'add_note': {
-      const text = String(input.text || '').replace(/\s+/g, ' ').trim();
+      const text = stripPrefix(input.text, today);
       if (text.length < 3) return 'Empty note; nothing saved.';
       const why = blocked(text); if (why) return refuse(why);
       const section = String(input.section || 'Notes').replace(/[#\n]/g, '').trim() || 'Notes';
@@ -432,7 +483,7 @@ function handleBrainTool(name, input, { brain, memory, roles, roleId, record, no
       return 'Notes saved.';
     }
     case 'log_decision': {
-      const d = String(input.decision || '').replace(/\s+/g, ' ').trim();
+      const d = stripPrefix(input.decision, today);
       if (!d) return 'Empty decision; nothing logged.';
       const why = blocked(d); if (why) return refuse(why);
       memory.appendLine('decisions.md', `- ${today} [${roleId}] ${d}`, { by: roleId, summary: `decision: ${d}` });
@@ -637,4 +688,4 @@ class Crew {
   }
 }
 
-module.exports = { lawPackFor, complianceStatus, COMPLIANCE_DOCS, loadRoles, normalizeRole, systemPrompt, brainContext, handleBrainTool, toolDefs, ROLE_META, APP_PROTOCOL, CONSULT_PROTOCOL, MEMORY_RULES, Crew };
+module.exports = { stripPrefix, lawPackFor, complianceStatus, COMPLIANCE_DOCS, loadRoles, normalizeRole, systemPrompt, brainContext, handleBrainTool, toolDefs, ROLE_META, APP_PROTOCOL, CONSULT_PROTOCOL, MEMORY_RULES, Crew };

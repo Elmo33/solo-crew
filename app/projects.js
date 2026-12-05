@@ -60,7 +60,10 @@ class Projects {
   get(id) {
     try {
       const meta = JSON.parse(fs.readFileSync(path.join(this.root(id), 'project.json'), 'utf8'));
-      return { id, name: meta.name || id, folders: meta.folders || [], color: meta.color || colorFor(id), created: meta.created || null, archived: Boolean(meta.archived) };
+      return {
+        id, name: meta.name || id, folders: meta.folders || [], color: meta.color || colorFor(id), created: meta.created || null, archived: Boolean(meta.archived),
+        opened: meta.opened || null, hideRecent: Boolean(meta.hideRecent), placeholder: Boolean(meta.placeholder),
+      };
     } catch { return null; }
   }
 
@@ -68,16 +71,21 @@ class Projects {
     const file = path.join(this.root(p.id), 'project.json');
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify({ id: p.id, name: p.name, folders: p.folders || [], color: p.color, created: p.created, archived: Boolean(p.archived) }, null, 2));
+    const meta = { id: p.id, name: p.name, folders: p.folders || [], color: p.color, created: p.created, archived: Boolean(p.archived) };
+    if (p.opened) meta.opened = p.opened;
+    if (p.hideRecent) meta.hideRecent = true;
+    if (p.placeholder) meta.placeholder = true;
+    fs.writeFileSync(tmp, JSON.stringify(meta, null, 2));
     fs.renameSync(tmp, file);
   }
 
   // folders must already be validated (Config.validateFolder) by the caller.
-  create({ name, id, folders = [] }) {
+  // placeholder = the automatic first project, replaced by the first folder opened.
+  create({ name, id, folders = [], placeholder = false }) {
     const base = id && ID_RE.test(id) ? id : slug(name);
     let pid = base;
     for (let i = 2; fs.existsSync(path.join(this.projectsDir, pid)); i++) pid = `${base}-${i}`;
-    const p = { id: pid, name: String(name || pid).slice(0, 60), folders: [...new Set(folders.map(norm))], color: colorFor(pid), created: new Date().toISOString(), archived: false };
+    const p = { id: pid, name: String(name || pid).slice(0, 60), folders: [...new Set(folders.map(norm))], color: colorFor(pid), created: new Date().toISOString(), archived: false, placeholder };
     this.save(p);
     this.writeWhere();
     return p;
@@ -89,9 +97,69 @@ class Projects {
     if (patch.name != null) p.name = String(patch.name).slice(0, 60);
     if (Array.isArray(patch.folders)) p.folders = [...new Set(patch.folders.map(norm))];
     if (patch.archived != null) p.archived = Boolean(patch.archived);
+    if (patch.hideRecent != null) p.hideRecent = Boolean(patch.hideRecent);
+    if (patch.placeholder != null) p.placeholder = Boolean(patch.placeholder);
     this.save(p);
     this.writeWhere();
     return p;
+  }
+
+  // Opening a project puts it back on top of Recent.
+  touch(id) {
+    const p = this.get(id);
+    if (!p) return null;
+    p.opened = new Date().toISOString();
+    p.hideRecent = false;
+    this.save(p);
+    return p;
+  }
+
+  // Up to n projects, most recently opened first (archived and removed ones excluded).
+  recent(n = 8) {
+    return this.list().filter(p => !p.hideRecent)
+      .sort((a, b) => String(b.opened || b.created).localeCompare(String(a.opened || a.created)))
+      .slice(0, n);
+  }
+
+  // Which project a folder belongs to (archived ones included):
+  //   exact    the folder is a project folder
+  //   inside   the folder sits inside a project folder (deepest wins)
+  //   contains the folder holds one or more project folders
+  matchFolder(folder) {
+    const target = caseFold(norm(folder));
+    let exact = null, parent = null;
+    const contains = [];
+    for (const p of this.list({ includeArchived: true })) {
+      for (const f of p.folders) {
+        const root = caseFold(norm(f));
+        if (root === target) exact = exact || p;
+        else if (inside(target, root)) { if (!parent || root.length > parent.len) parent = { project: p, len: root.length }; }
+        else if (inside(root, target) && !contains.some(c => c.id === p.id)) contains.push(p);
+      }
+    }
+    if (exact) return { kind: 'exact', project: exact };
+    if (parent) return { kind: 'inside', project: parent.project };
+    if (contains.length) return { kind: 'contains', projects: contains };
+    return { kind: 'none' };
+  }
+
+  // True while nobody has used the project: no chats and no brain changes
+  // (the changelog has only its header). Only such a project may be deleted.
+  isEmpty(id) {
+    const r = this.root(id);
+    const conv = path.join(r, 'conversations');
+    const hasChats = fs.existsSync(conv) && fs.readdirSync(conv, { recursive: true }).some(f => String(f).endsWith('.json'));
+    const cl = path.join(r, 'changelog.md');
+    const changed = fs.existsSync(cl) && /^- /m.test(fs.readFileSync(cl, 'utf8'));
+    return !hasChats && !changed;
+  }
+
+  // Deletes an EMPTY project (Undo after Open folder). Anything with data must be archived.
+  remove(id) {
+    if (!this.get(id)) throw new Error('unknown project');
+    if (!this.isEmpty(id)) throw new Error('This project already has chats or notes. Archive it instead.');
+    fs.rmSync(this.root(id), { recursive: true, force: true });
+    this.writeWhere();
   }
 
   // Auto-select for `solo-crew <path>`: the project whose linked folder contains
@@ -290,4 +358,4 @@ function planConfig(data, id, repos) {
   return next;
 }
 
-module.exports = { Projects, migrate, needsMigration, defaultDataRoot, slug, reposIn, founderSection, ME_FILES, ID_RE };
+module.exports = { Projects, norm, migrate, needsMigration, defaultDataRoot, slug, reposIn, founderSection, ME_FILES, ID_RE };

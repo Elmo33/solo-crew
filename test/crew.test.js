@@ -150,6 +150,45 @@ test('complete_inbox_task ticks the matching task', async () => {
   assert.strictEqual(b.openInboxCount('engineer'), 0);
 });
 
+test('handoff, log_decision and add_note never double the date/role prefix', async () => {
+  const b = freshBrain();
+  const today = new Date().toISOString().slice(0, 10);
+  const p = scripted([
+    { toolCalls: [
+      { id: 'a', name: 'handoff', input: { role: 'engineer', task: `${today} from designer: ${today} from designer: Build the switcher` } },
+      { id: 'b', name: 'log_decision', input: { decision: `${today} [designer] Founder approved the spec` } },
+      { id: 'c', name: 'add_note', input: { text: `${today} Spec proposed` } },
+      { id: 'd', name: 'log_decision', input: { decision: '2027-01-15 is the launch date' } }, // a date that is content stays
+    ] },
+    { text: 'ok' },
+  ]);
+  await new Crew({ roles, brain: b, provider: p }).chat('designer', 'hand it over');
+  assert.match(b.read('inbox/engineer.md'), new RegExp(`^- \\[ \\] ${today} from designer: Build the switcher$`, 'm'));
+  assert.match(b.read('decisions.md'), new RegExp(`^- ${today} \\[designer\\] Founder approved the spec$`, 'm'));
+  assert.match(b.read('decisions.md'), /\[designer\] 2027-01-15 is the launch date$/m);
+  assert.match(b.read('roles/designer.md'), new RegExp(`^- ${today} Spec proposed$`, 'm'));
+});
+
+test('a role can close or replace only the handoffs it sent', async () => {
+  const b = freshBrain();
+  b.append('inbox/engineer.md', '- [ ] 2026-12-05 from designer: Build the switcher. Wait for the founder\'s OK');
+  b.append('inbox/engineer.md', '- [ ] 2026-12-05 from qa: Fix flaky test');
+  const p = scripted([
+    { toolCalls: [
+      { id: 'a', name: 'handoff', input: { role: 'engineer', task: 'GO: build the switcher', supersedes: "wait for the founder's ok" } },
+      { id: 'b', name: 'close_handoff', input: { role: 'engineer', match: 'flaky' } }, // not ours
+    ] },
+    { text: 'ok' },
+  ]);
+  await new Crew({ roles, brain: b, provider: p }).chat('designer', 'approved');
+  const inbox = b.read('inbox/engineer.md');
+  assert.match(inbox, /- \[x\] .*Wait for the founder's OK → withdrawn by designer: replaced by a newer task/);
+  assert.match(inbox, /- \[ \] .*from qa: Fix flaky test/);
+  assert.deepStrictEqual(b.inboxItems('engineer').map(i => i.text), ['Fix flaky test', 'GO: build the switcher']);
+  assert.match(p.seen[0].results[0].content, /older task it replaces was closed/);
+  assert.match(p.seen[0].results[1].content, /No open task from designer/);
+});
+
 test('loop stops after max steps and a role cannot run twice at once', async () => {
   const b = freshBrain();
   const forever = { name: 'f', model: 'f', start: () => ({}), addToolResults() {},

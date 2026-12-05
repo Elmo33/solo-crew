@@ -625,69 +625,440 @@ async function loadConfig() {
 }
 
 // ------------------------------------------------------------ projects
-// Each project has its own brain, chats, files, access, grants, scope and
-// automations; founder.md and private.md are shared. Switching reloads the page.
+// One folder = one project (like an IDE). Each project has its own brain,
+// chats, files, access, grants, scope and automations; founder.md and
+// private.md are shared. Switching reloads the page.
 const PROJECT_COLORS = ['#e4572e', '#29335c', '#f3a712', '#a8c686', '#669bbc', '#8e44ad', '#16a085', '#d35400'];
+const colorIdx = p => String(Math.max(0, PROJECT_COLORS.indexOf(p?.color)));
+const activeProject = () => state.projects.projects.find(p => p.id === state.projects.active);
+const projectById = id => state.projects.projects.find(p => p.id === id);
+
+// C:\Users\me\dev\work\audio-twin -> C:\Users\…\audio-twin
+function midTrunc(full, max = 30) {
+  if (full.length <= max) return full;
+  const sep = full.includes('\\') ? '\\' : '/';
+  const parts = full.split(sep);
+  const last = parts.pop();
+  const head = parts.slice(0, 2).join(sep);
+  const s = `${head}${sep}…${sep}${last}`;
+  return s.length <= max + 8 ? s : `…${full.slice(-max)}`;
+}
+function folderLabel(p) {
+  if (!p.folders.length) return { text: 'No folder' };
+  if (p.folderStatus?.[0] && !p.folderStatus[0].exists) return { text: 'Folder not found', missing: true, title: p.folders[0] };
+  return { text: midTrunc(p.folders[0]) + (p.folders.length > 1 ? ` +${p.folders.length - 1}` : ''), title: p.folders.join('\n') };
+}
+
 async function loadProjects() {
   const d = state.projects = await api('/api/projects');
-  const sel = $('#projectSelect');
-  sel.innerHTML = d.projects.filter(p => !p.archived || p.id === d.active)
-    .map(p => `<option value="${esc(p.id)}"${p.id === d.active ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
-  const active = d.projects.find(p => p.id === d.active);
-  $('#projectDot').dataset.c = String(Math.max(0, PROJECT_COLORS.indexOf(active?.color)));
+  const active = activeProject();
+  $('#projectName').textContent = active?.name || 'Project';
+  $('#projectDot').dataset.c = colorIdx(active);
   document.title = `${active?.name || 'solo-crew'} · solo-crew`;
+  renderFolderBanner();
+  $('#welcome').hidden = !active?.placeholder;
+  // `solo-crew <folder>` with a folder no project has: open it as a project, no questions
   if (d.launch && !sessionStorage.getItem('crew.launchAsked')) {
     sessionStorage.setItem('crew.launchAsked', '1');
-    if (confirm(`No project is linked to ${d.launch}.\n\nCreate a project for this folder?`)) await newProject(d.launch);
+    await openFolder(d.launch);
   }
 }
+function reloadApp() { localStorage.removeItem('crew.role'); location.reload(); }
+
+// A toast that survives the reload after a switch (Rename / Undo buttons).
+const TOAST_ACTIONS = {
+  rename: a => renameProject(a.id),
+  undo: a => undoNewProject(a.id, a.prev),
+};
+function actionToast(text, actions = []) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (actions.length ? ' with-actions' : '');
+  el.append(text);
+  for (const a of actions) {
+    const b = document.createElement('button');
+    b.className = 'toast-act';
+    b.textContent = a.label;
+    b.onclick = () => { el.remove(); TOAST_ACTIONS[a.act]?.(a); };
+    el.append(b);
+  }
+  $('#toasts').appendChild(el);
+  setTimeout(() => el.remove(), actions.length ? 12000 : 2600);
+}
+function flashAfterReload(text, actions = []) { sessionStorage.setItem('crew.flash', JSON.stringify({ text, actions })); }
+function showFlash() {
+  const raw = sessionStorage.getItem('crew.flash');
+  if (!raw) return;
+  sessionStorage.removeItem('crew.flash');
+  try { const m = JSON.parse(raw); actionToast(m.text, m.actions); } catch {}
+}
+
+// ---- the header control and its menu
+function closeProjectMenus() {
+  $('#projectMenu').hidden = true;
+  $('#rowMenu').hidden = true;
+  $('#helpMenu').hidden = true;
+  $('#projectBtn').setAttribute('aria-expanded', 'false');
+}
+function renderProjectMenu() {
+  const d = state.projects;
+  const rows = d.recent.map(projectById).filter(Boolean);
+  $('#projectMenu').innerHTML = `
+    <button class="ghost menu-item" data-proj="open" role="menuitem"><span>📂 Open folder…</span><kbd>Ctrl+O</kbd></button>
+    <button class="ghost menu-item" data-proj="new" role="menuitem"><span>＋ New project without a folder…</span></button>
+    <div class="menu-sep" role="separator"></div>
+    <div class="menu-label">Recent</div>
+    ${rows.map(recentRow).join('') || '<div class="muted small menu-empty">No recent projects</div>'}
+    <div class="menu-sep" role="separator"></div>
+    <button class="ghost menu-item" data-proj="all" role="menuitem"><span>All projects…</span></button>
+    <button class="ghost menu-item" data-proj="settings" role="menuitem"><span>⚙ Project settings…</span></button>`;
+}
+function recentRow(p) {
+  const cur = p.id === state.projects.active;
+  const f = folderLabel(p);
+  return `<div class="recent-row${cur ? ' current' : ''}" data-pid="${esc(p.id)}" role="menuitemradio" aria-checked="${cur}" tabindex="0">
+    <span class="check" aria-hidden="true">${cur ? '✓' : ''}</span>
+    <span class="r-name"><span class="proj-dot" data-c="${colorIdx(p)}" aria-hidden="true"></span>${esc(p.name)}${f.missing ? ' <span class="warn-ic" title="Folder not found">⚠</span>' : ''}${cur && state.projects.busy ? ' <span class="spin-dot" title="A specialist is working"></span>' : ''}</span>
+    <span class="r-path${f.missing ? ' missing' : ''}" title="${esc(f.title || '')}">${esc(f.text)}</span>
+    <button class="ghost r-more" data-rowmenu="${esc(p.id)}" aria-label="More for ${esc(p.name)}" title="Rename, show in Explorer, archive">⋯</button>
+  </div>`;
+}
+function showRowMenu(id, x, y) {
+  const p = projectById(id);
+  if (!p) return;
+  const cur = p.id === state.projects.active;
+  const hasFolder = p.folderStatus?.some(f => f.exists);
+  const m = $('#rowMenu');
+  m.innerHTML = `
+    <button class="ghost" data-row="rename" role="menuitem">Rename…</button>
+    <button class="ghost" data-row="reveal" role="menuitem"${hasFolder ? '' : ' disabled title="No folder to show"'}>Show in Explorer</button>
+    ${cur ? '' : '<button class="ghost" data-row="hide" role="menuitem">Remove from recent</button>'}
+    <button class="ghost" data-row="archive" role="menuitem">Archive</button>`;
+  m.dataset.pid = id;
+  m.hidden = false;
+  const r = m.getBoundingClientRect();
+  m.style.left = `${Math.min(x, innerWidth - r.width - 8)}px`;
+  m.style.top = `${Math.min(y, innerHeight - r.height - 8)}px`;
+}
+
+$('#projectBtn').addEventListener('click', e => {
+  e.stopPropagation();
+  const open = $('#projectMenu').hidden;
+  closeProjectMenus();
+  if (!open) return;
+  renderProjectMenu();
+  $('#projectMenu').hidden = false;
+  $('#projectBtn').setAttribute('aria-expanded', 'true');
+});
+document.addEventListener('click', e => {
+  if (!e.target.closest('#projectMenu, #rowMenu, #projectBtn, #helpMenu, #helpBtn')) closeProjectMenus();
+});
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'o') { e.preventDefault(); openFolder(); }
+  else if (e.key === 'Escape') closeProjectMenus();
+});
+$('#projectMenu').addEventListener('click', async e => {
+  const more = e.target.closest('[data-rowmenu]');
+  if (more) { e.stopPropagation(); const r = more.getBoundingClientRect(); return showRowMenu(more.dataset.rowmenu, r.left, r.bottom + 2); }
+  const row = e.target.closest('[data-pid]');
+  if (row) {
+    closeProjectMenus();
+    if (row.dataset.pid !== state.projects.active) await switchProject(row.dataset.pid);
+    return;
+  }
+  const b = e.target.closest('[data-proj]');
+  if (!b) return;
+  closeProjectMenus();
+  if (b.dataset.proj === 'open') return openFolder();
+  if (b.dataset.proj === 'new') return newProject();
+  if (b.dataset.proj === 'all') return openAllProjects();
+  if (b.dataset.proj === 'settings') return openProjectSettings();
+});
+$('#projectMenu').addEventListener('keydown', e => {
+  const row = e.target.closest('[data-pid]');
+  if (row && e.target === row && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); row.click(); }
+});
+$('#projectMenu').addEventListener('contextmenu', e => {
+  const row = e.target.closest('[data-pid]');
+  if (!row) return;
+  e.preventDefault();
+  e.stopPropagation();
+  showRowMenu(row.dataset.pid, e.clientX, e.clientY);
+});
+$('#rowMenu').addEventListener('click', async e => {
+  const b = e.target.closest('[data-row]');
+  if (!b || b.disabled) return;
+  const id = $('#rowMenu').dataset.pid;
+  closeProjectMenus();
+  if (b.dataset.row === 'rename') return renameProject(id);
+  if (b.dataset.row === 'reveal') return revealProject(id);
+  if (b.dataset.row === 'archive') return archiveProject(id);
+  if (b.dataset.row === 'hide') {
+    try { await api(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify({ hideRecent: true }) }); await loadProjects(); }
+    catch (err) { toast(err.message, true); }
+  }
+});
+
+// ---- actions
 async function switchProject(id) {
   try {
+    const was = projectById(id);
     await api(`/api/projects/${id}/activate`, { method: 'POST' });
-    localStorage.removeItem('crew.role');
-    location.reload();
-  } catch (e) {
-    toast(e.message, true);
-    $('#projectSelect').value = state.projects.active;
-  }
+    if (was?.archived) flashAfterReload(`Restored ${was.name} from archive`);
+    reloadApp();
+  } catch (e) { toast(e.message, true); }
 }
-async function newProject(folder = '') {
-  const name = prompt('Name of the new project (e.g. Audio Twin, solo-crew):');
-  if (!name || !name.trim()) return;
-  const f = prompt('Optional: the project\'s code folder, so `solo-crew <folder>` opens this project. Leave empty to skip.', folder);
+
+// Native folder picker (runs on this machine). null = cancelled.
+let picking = false;
+async function pickPath() {
+  if (picking) return null;
+  picking = true;
   try {
-    const d = await api('/api/projects', { method: 'POST', body: JSON.stringify({ name, folders: f && f.trim() ? [f.trim()] : [] }) });
-    toast(`Created ${name}. Set up its integrations and access after switching.`);
+    const r = await api('/api/projects/pick-folder', { method: 'POST' });
+    if (r.path) return r.path;
+    if (r.unsupported) {
+      const v = prompt(`The folder picker isn't available here (${r.reason}). Paste the folder's full path:`);
+      return v && v.trim() ? v.trim() : null;
+    }
+    return null;
+  } finally { picking = false; }
+}
+
+// "Open folder…": opens the folder's project, or creates one named after it.
+async function openFolder(folder) {
+  closeProjectMenus();
+  try {
+    folder = folder || await pickPath();
+    if (!folder) return;
+    const before = state.projects.active;
+    let d = await api('/api/projects/open-folder', { method: 'POST', body: JSON.stringify({ path: folder }) });
+    if (d.ask === 'contains') {
+      const choice = await askContains(d);
+      if (!choice) return;
+      d = await api('/api/projects/open-folder', { method: 'POST', body: JSON.stringify({ path: d.folder, choice }) });
+    }
+    if (d.action === 'created') flashAfterReload(`New project from ${d.name}`, [{ label: 'Rename', act: 'rename', id: d.id }, { label: 'Undo', act: 'undo', id: d.id, prev: d.previous }]);
+    else if (d.action === 'restored') flashAfterReload(`Restored ${d.name} from archive`);
+    else if (d.action === 'parent') flashAfterReload(`This folder is part of ${d.name}`);
+    else flashAfterReload(`Opened ${d.name}`);
+    if (d.active !== before || d.action === 'created') reloadApp();
+    else { showFlash(); await loadProjects(); }
+  } catch (e) { toast(e.message, true); }
+}
+function askContains(d) {
+  return new Promise(resolve => {
+    const m = $('#projectModal');
+    const names = d.candidates.map(c => `<b>${esc(c.name)}</b>'s`).join(' and ');
+    m.innerHTML = `<div class="modal-card">
+      <h2 id="projectModalTitle">Open ${esc(d.folder.split(/[\\/]/).pop() || d.folder)}</h2>
+      <p>This folder contains ${names} folder.</p>
+      <div class="modal-actions">
+        <button class="ghost" data-c="">Cancel</button>
+        <button class="ghost" data-c="new">Create new project</button>
+        ${d.candidates.map(c => `<button class="primary" data-c="${esc(c.id)}">Open ${esc(c.name)}</button>`).join('')}
+      </div></div>`;
+    m.hidden = false;
+    m.onclick = e => {
+      const b = e.target.closest('[data-c]');
+      if (!b && e.target !== m) return;
+      m.hidden = true;
+      m.onclick = null;
+      resolve(b?.dataset.c || null);
+    };
+  });
+}
+async function undoNewProject(id, prev) {
+  try {
+    await api(`/api/projects/${id}`, { method: 'DELETE', body: JSON.stringify({ switchTo: prev || '' }) });
+    reloadApp();
+  } catch (e) { toast(e.message, true); }
+}
+async function newProject() {
+  const name = prompt('Name of the new project:');
+  if (!name || !name.trim()) return;
+  try {
+    const d = await api('/api/projects', { method: 'POST', body: JSON.stringify({ name, folders: [] }) });
     await switchProject(d.created);
   } catch (e) { toast(e.message, true); }
 }
-$('#projectSelect').addEventListener('change', e => switchProject(e.target.value));
-$('#projectMenuBtn').addEventListener('click', e => { e.stopPropagation(); $('#projectMenu').hidden = !$('#projectMenu').hidden; });
-document.addEventListener('click', e => { if (!e.target.closest('#projectBar')) $('#projectMenu').hidden = true; });
-$('#projectMenu').addEventListener('click', async e => {
-  const b = e.target.closest('[data-proj]');
-  if (!b) return;
-  $('#projectMenu').hidden = true;
-  const d = state.projects;
-  const active = d.projects.find(p => p.id === d.active);
+async function renameProject(id) {
+  const p = projectById(id);
+  if (!p) return;
+  const name = prompt(`Rename ${p.name} to:`, p.name);
+  if (!name || !name.trim() || name.trim() === p.name) return;
   try {
-    if (b.dataset.proj === 'new') return await newProject();
-    if (b.dataset.proj === 'rename') {
-      const name = prompt('New name for this project:', active.name);
-      if (name && name.trim()) { await api(`/api/projects/${active.id}`, { method: 'PATCH', body: JSON.stringify({ name }) }); await loadProjects(); }
-    } else if (b.dataset.proj === 'folders') {
-      const v = prompt('Code folders of this project, separated by ";". Launching `solo-crew <folder>` opens this project.\n(Specialists\' access to folders is set in Integrations & access.)', active.folders.join('; '));
-      if (v !== null) { await api(`/api/projects/${active.id}`, { method: 'PATCH', body: JSON.stringify({ folders: v.split(';').map(s => s.trim()).filter(Boolean) }) }); await loadProjects(); toast('Saved'); }
-    } else if (b.dataset.proj === 'archive') {
-      const others = d.projects.filter(p => p.id !== d.active);
-      if (!others.length) return toast('There is no other project to archive.');
-      const id = prompt(`Type the id of the project to archive or restore (its data is kept):\n${others.map(p => `${p.id}${p.archived ? ' (archived)' : ''}`).join('\n')}`);
-      const t = others.find(p => p.id === String(id || '').trim());
-      if (t) { await api(`/api/projects/${t.id}`, { method: 'PATCH', body: JSON.stringify({ archived: !t.archived }) }); await loadProjects(); toast(`${t.name} ${t.archived ? 'restored' : 'archived'}`); }
-    } else if (b.dataset.proj === 'where') {
-      alert(`Your data (never inside your repos):\n\nThis project: ${active.root}\nYou (shared by all projects): ${d.meRoot}\nAll projects: ${d.dataRoot}\nKeys and access rules: ${d.configFile}\n\nA full map is in ${d.dataRoot}${d.dataRoot.includes('\\') ? '\\' : '/'}WHERE.md`);
-    }
-  } catch (err) { toast(err.message, true); }
+    await api(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) });
+    await loadProjects();
+    toast(`Renamed to ${name.trim()}`);
+  } catch (e) { toast(e.message, true); }
+}
+async function revealProject(id) {
+  try { await api(`/api/projects/${id}/reveal`, { method: 'POST' }); }
+  catch (e) { toast(e.message, true); }
+}
+async function archiveProject(id) {
+  const p = projectById(id);
+  if (!p || !confirm(`Archive ${p.name}? Its notes and chats are kept. You can restore it from All projects.`)) return;
+  try {
+    const d = await api(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify({ archived: true }) });
+    if (d.switched) { flashAfterReload(`Archived ${p.name}`); return reloadApp(); }
+    await loadProjects();
+    toast(`Archived ${p.name}`);
+  } catch (e) { toast(e.message, true); }
+}
+async function setFolders(id, folders, okMsg) {
+  try {
+    await api(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify({ folders }) });
+    await loadProjects();
+    if (okMsg) toast(okMsg);
+    return true;
+  } catch (e) { toast(e.message, true); return false; }
+}
+async function locateFolder(id, i) {
+  const p = projectById(id);
+  const f = await pickPath().catch(e => { toast(e.message, true); return null; });
+  if (!p || !f) return false;
+  const folders = [...p.folders];
+  folders[i] = f;
+  return setFolders(id, folders, 'Folder found. Everything is kept.');
+}
+async function unlinkFolder(id, i) {
+  const p = projectById(id);
+  if (!p) return false;
+  return setFolders(id, p.folders.filter((_, j) => j !== i), 'Folder removed from the project');
+}
+async function addFolder(id) {
+  const p = projectById(id);
+  const f = await pickPath().catch(e => { toast(e.message, true); return null; });
+  if (!p || !f) return false;
+  return setFolders(id, [...p.folders, f], 'Folder added');
+}
+
+// ---- missing folder banner (inside the project)
+function renderFolderBanner() {
+  const p = activeProject();
+  const i = p?.folderStatus?.findIndex(f => !f.exists) ?? -1;
+  const el = $('#folderBanner');
+  if (i < 0) { el.hidden = true; return; }
+  el.hidden = false;
+  el.innerHTML = `Can't find <code>${esc(p.folders[i])}</code>. <button class="linkish" data-fb="locate">Locate…</button> <button class="linkish" data-fb="unlink">Unlink</button>`;
+  el.onclick = async e => {
+    const b = e.target.closest('[data-fb]');
+    if (!b) return;
+    if (b.dataset.fb === 'locate') await locateFolder(p.id, i);
+    else await unlinkFolder(p.id, i);
+  };
+}
+
+// ---- All projects… (search, includes archived)
+function openAllProjects() {
+  const m = $('#projectModal');
+  const list = q => state.projects.projects
+    .filter(p => !q || `${p.name} ${p.folders.join(' ')}`.toLowerCase().includes(q))
+    .sort((a, b) => Number(a.archived) - Number(b.archived) || a.name.localeCompare(b.name))
+    .map(p => {
+      const f = folderLabel(p);
+      const cur = p.id === state.projects.active;
+      return `<button class="ghost all-row${cur ? ' current' : ''}" data-open="${esc(p.id)}">
+        <span class="r-name"><span class="proj-dot" data-c="${colorIdx(p)}" aria-hidden="true"></span>${esc(p.name)}${cur ? ' <span class="muted small">(open)</span>' : ''}${p.archived ? ' <span class="tag">Archived</span>' : ''}</span>
+        <span class="r-path${f.missing ? ' missing' : ''}" title="${esc(f.title || '')}">${f.missing ? '⚠ ' : ''}${esc(f.text)}</span></button>`;
+    }).join('') || '<p class="muted small">No project matches.</p>';
+  m.innerHTML = `<div class="modal-card project-card">
+    <div class="modal-head"><h2 id="projectModalTitle">All projects</h2><button class="ghost icon-only" data-close aria-label="Close">✕</button></div>
+    <input id="allSearch" type="search" placeholder="Search by name or folder" aria-label="Search projects">
+    <div id="allList" class="all-list">${list('')}</div>
+    <p class="muted small">Opening an archived project restores it.</p></div>`;
+  m.hidden = false;
+  $('#allSearch').focus();
+  $('#allSearch').oninput = e => { $('#allList').innerHTML = list(e.target.value.trim().toLowerCase()); };
+  m.onclick = async e => {
+    if (e.target === m || e.target.closest('[data-close]')) { m.hidden = true; return; }
+    const b = e.target.closest('[data-open]');
+    if (!b) return;
+    m.hidden = true;
+    if (b.dataset.open !== state.projects.active) await switchProject(b.dataset.open);
+  };
+}
+
+// ---- Project settings…: Name, Folders, Data & storage, Archive
+function dataPaths(p = activeProject()) {
+  const d = state.projects;
+  const sep = d.dataRoot.includes('\\') ? '\\' : '/';
+  return [
+    [`${p.name}'s notes and chats`, p.root],
+    ['You (shared by all projects)', d.meRoot],
+    ['All projects', d.dataRoot],
+    ['Keys and access rules', d.configFile],
+    ['Full map', `${d.dataRoot}${sep}WHERE.md`],
+  ];
+}
+function openProjectSettings(section) {
+  const m = $('#projectModal');
+  const render = () => {
+    const p = activeProject();
+    m.innerHTML = `<div class="modal-card project-card">
+      <div class="modal-head"><h2 id="projectModalTitle">${esc(p.name)} settings</h2><button class="ghost icon-only" data-close aria-label="Close">✕</button></div>
+      <section class="ps-sec"><div class="sub-head">Name</div>
+        <form class="inline-form" data-ps="name"><input name="name" value="${esc(p.name)}" maxlength="60" aria-label="Project name" class="grow"><button class="primary">Save</button></form></section>
+      <section class="ps-sec"><div class="sub-head">Folders</div>
+        ${p.folders.length ? p.folders.map((f, i) => {
+          const ok = p.folderStatus?.[i]?.exists;
+          return `<div class="ps-folder${ok ? '' : ' missing'}">
+            <span class="grow"><code>${esc(f)}</code>${i === 0 ? ' <span class="tag">Primary</span>' : ''}${ok ? '' : ' <span class="warn-ic">⚠ Folder not found</span>'}</span>
+            ${ok ? (i === 0 ? '<button class="ghost" data-ps="reveal">Show in Explorer</button>' : '') : `<button class="ghost" data-ps="locate" data-i="${i}">Locate…</button>`}
+            <button class="ghost" data-ps="unlink" data-i="${i}">${ok ? 'Remove' : 'Unlink'}</button></div>`;
+        }).join('') : '<p class="muted small">No folder.</p>'}
+        <button class="ghost" data-ps="add">＋ Add folder…</button>
+        <p class="muted small">Opening any of these folders opens ${esc(p.name)}. Which specialists may read or edit them is set in 🔌 Integrations &amp; access.</p></section>
+      <section class="ps-sec" id="psData"><div class="sub-head">Data &amp; storage</div>
+        <p class="muted small">Where is my data? Never inside your folders:</p>
+        <dl class="ps-paths">${dataPaths(p).map(([k, v]) => `<dt>${esc(k)}</dt><dd><code>${esc(v)}</code></dd>`).join('')}</dl></section>
+      <section class="ps-sec"><div class="sub-head">Archive</div>
+        <p class="muted small">Archiving hides ${esc(p.name)} from Recent. Its notes and chats are kept, and you can restore it from All projects.</p>
+        <button class="ghost danger" data-ps="archive">Archive ${esc(p.name)}</button></section>
+    </div>`;
+  };
+  render();
+  m.hidden = false;
+  if (section === 'data') $('#psData').scrollIntoView({ block: 'start' });
+  const id = state.projects.active;
+  m.onsubmit = async e => {
+    e.preventDefault();
+    const name = e.target.name.value.trim();
+    if (!name) return;
+    try {
+      await api(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) });
+      await loadProjects(); render(); toast('Saved');
+    } catch (err) { toast(err.message, true); }
+  };
+  m.onclick = async e => {
+    if (e.target === m || e.target.closest('[data-close]')) { m.hidden = true; return; }
+    const b = e.target.closest('button[data-ps]');
+    if (!b) return;
+    const i = Number(b.dataset.i);
+    const act = b.dataset.ps;
+    if (act === 'reveal') return revealProject(id);
+    if (act === 'archive') { m.hidden = true; return archiveProject(id); }
+    const done = act === 'add' ? await addFolder(id) : act === 'locate' ? await locateFolder(id, i) : act === 'unlink' ? await unlinkFolder(id, i) : false;
+    if (done) render();
+  };
+}
+
+// ---- Help, first-run welcome
+$('#helpBtn').addEventListener('click', e => { e.stopPropagation(); const open = $('#helpMenu').hidden; closeProjectMenus(); $('#helpMenu').hidden = !open; });
+$('#helpMenu').addEventListener('click', e => {
+  const b = e.target.closest('[data-help]');
+  if (!b) return;
+  closeProjectMenus();
+  if (b.dataset.help === 'where') openProjectSettings('data');
+});
+$('#welcomeOpen').addEventListener('click', () => openFolder());
+$('#welcomeSkip').addEventListener('click', async () => {
+  try {
+    await api(`/api/projects/${state.projects.active}`, { method: 'PATCH', body: JSON.stringify({ placeholder: false }) });
+    await loadProjects();
+    toast('You can rename it or add a folder in Project settings');
+  } catch (e) { toast(e.message, true); }
 });
 
 // --------------------------------------------------------- attachments
@@ -1803,7 +2174,8 @@ $('#backBtn2').addEventListener('click', () => selectRole(state.current));
   if (state.current) await loadThreads(state.current).catch(() => {});
   connectEvents();
   openToday(); // start on the overview
-  maybeSetup().catch(() => {});
+  showFlash(); // "New project from …", "Opened …" after a switch
+  if ($('#welcome').hidden) maybeSetup().catch(() => {}); // first run: open a folder first
   setInterval(() => { if (!document.hidden) renderRoles(); }, 60000); // keep "5m ago" fresh
 })().catch(e => {
   document.body.innerHTML = `<p class="fatal">Could not start: ${esc(e.message)}</p>`;

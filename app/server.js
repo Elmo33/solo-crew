@@ -34,7 +34,8 @@ const { Brain } = require('./brain');
 const { Crew } = require('./agents');
 const { createProvider } = require('./providers');
 const { Config, INTEGRATION_TYPES, newToken, validateFolder } = require('./config');
-const { Projects, migrate, needsMigration } = require('./projects');
+const { Projects, migrate, needsMigration, norm } = require('./projects');
+let { pickFolder, revealFolder } = require('./folder-picker');
 const { Approvals } = require('./approvals');
 const { testVercel } = require('./vercel-tools');
 const attachments = require('./attachments');
@@ -67,7 +68,13 @@ if (needsMigration(HOME)) {
   }
 }
 const projects = new Projects(HOME);
-if (!projects.list().length) projects.create({ name: process.argv.includes('--demo') ? 'Demo' : 'My company' });
+// First run: a placeholder project, so the app works before any folder is
+// opened. The UI shows the welcome screen while it is active, and the first
+// opened folder replaces it if it was never used.
+if (!projects.list().length) {
+  const demo = process.argv.includes('--demo');
+  projects.create({ name: demo ? 'Demo' : 'My company', placeholder: !demo });
+}
 // Automations used to be one list for the whole install: they belong to the migrated project.
 if (migration?.id) {
   for (const [from, to] of [['automations.json', `automations-${migration.id}.json`], ['automation-runs.jsonl', `automation-runs-${migration.id}.jsonl`]]) {
@@ -165,6 +172,7 @@ function openProject(p) {
   });
   automations = new Automations({ config: pconfig, brain, crew, roles, project: p.id, log: msg => console.log(msg), onEvent: broadcast });
   if (automationsOn) automations.start();
+  projects.touch(p.id);
   projects.writeWhere({ configFile: config.file });
 }
 openProject(usable(launchMatch) || usable(projects.get(config.activeId)) || projects.list()[0]);
@@ -172,10 +180,58 @@ openProject(usable(launchMatch) || usable(projects.get(config.activeId)) || proj
 function projectsPayload() {
   return {
     active: project.id, dataRoot: HOME, meRoot: projects.meRoot, configFile: config.file,
-    projects: projects.list({ includeArchived: true }).map(p => ({ ...p, root: projects.root(p.id) })),
-    // launched with a folder no project links: the UI offers to create one
+    projects: projects.list({ includeArchived: true }).map(p => ({
+      ...p, root: projects.root(p.id),
+      folderStatus: p.folders.map(f => ({ path: f, exists: fs.existsSync(f) })),
+    })),
+    recent: projects.recent(8).map(p => p.id),
+    busy: Boolean(crew?.busy?.size), // a specialist of the active project is working
+    // launched with a folder no project links: the UI opens it as a new project
     launch: launchPath && !launchMatch ? launchPath : null,
   };
+}
+
+// Switch the whole app to another project (no-op if it is already active).
+function activate(target) {
+  if (target.id === project.id) { projects.touch(target.id); return; }
+  if (crew.busy.size) throw Object.assign(new Error('A specialist is still working. Stop it (or wait) before switching projects.'), { status: 409 });
+  openProject(target);
+  config.setActive(target.id);
+  broadcast({ type: 'project', project });
+}
+
+// "Open folder…": the folder IS the project. Opens the project it belongs to
+// (restoring it from the archive if needed) or creates one named after it.
+// A folder that contains other projects' folders needs a choice first.
+function openFolder(raw, choice) {
+  const folder = validateFolder(String(raw || ''), config.dir, HOME);
+  const match = projects.matchFolder(folder);
+  if (match.kind === 'contains' && !choice) {
+    return { ask: 'contains', folder, candidates: match.projects.map(p => ({ id: p.id, name: p.name })) };
+  }
+  let target = null;
+  if (match.kind === 'exact' || match.kind === 'inside') target = match.project;
+  else if (match.kind === 'contains' && choice !== 'new') target = match.projects.find(p => p.id === choice) || match.projects[0];
+  if ((!target || target.id !== project.id) && crew.busy.size) {
+    throw Object.assign(new Error('A specialist is still working. Stop it (or wait) before switching projects.'), { status: 409 });
+  }
+  const prev = projects.get(project.id);
+  if (target) {
+    const restored = target.archived;
+    if (restored) projects.update(target.id, { archived: false });
+    activate(projects.get(target.id));
+    return { action: restored ? 'restored' : match.kind === 'inside' ? 'parent' : 'opened', id: target.id, name: target.name, previous: prev.id };
+  }
+  const created = projects.create({ name: path.basename(folder) || folder, folders: [folder] });
+  activate(created);
+  // The automatic first project goes away once a real one exists, unless it was used.
+  let previous = prev.id;
+  if (prev.placeholder && prev.id !== created.id && projects.isEmpty(prev.id)) {
+    projects.remove(prev.id);
+    config.removeProject(prev.id);
+    previous = null;
+  }
+  return { action: 'created', id: created.id, name: created.name, previous };
 }
 
 // ---- one-time migration to shared memory (runs only when the founder clicks)
@@ -366,27 +422,76 @@ const server = http.createServer(async (req, res) => {
       const created = projects.create({ name: String(name).trim(), folders: clean });
       return send(res, 200, { ...projectsPayload(), created: created.id });
     }
+    if (p === '/api/projects/pick-folder' && req.method === 'POST') return send(res, 200, await pickFolder());
+    // Show a project's primary folder in Explorer/Finder. Only the project's own folders, never a free path.
+    if ((m = p.match(/^\/api\/projects\/([a-z0-9-]+)\/reveal$/)) && req.method === 'POST') {
+      const target = projects.get(m[1]);
+      if (!target) return send(res, 404, { error: 'unknown project' });
+      const folder = target.folders.find(f => fs.existsSync(f));
+      if (!folder) return send(res, 400, { error: target.folders.length ? `Can't find ${target.folders[0]}.` : `${target.name} has no folder.` });
+      return send(res, 200, await revealFolder(folder));
+    }
+    if (p === '/api/projects/open-folder' && req.method === 'POST') {
+      const { path: folder, choice } = await readBody(req);
+      const r = openFolder(folder, choice ? String(choice) : null);
+      return send(res, 200, { ...projectsPayload(), ...r });
+    }
     if ((m = p.match(/^\/api\/projects\/([a-z0-9-]+)\/activate$/)) && req.method === 'POST') {
       const target = projects.get(m[1]);
-      if (!target || target.archived) return send(res, 404, { error: 'unknown project' });
-      if (target.id !== project.id) {
-        if (crew.busy.size) return send(res, 409, { error: 'A specialist is still working. Stop it (or wait) before switching projects.' });
-        openProject(target);
-        config.setActive(target.id);
-        broadcast({ type: 'project', project });
-      }
-      return send(res, 200, projectsPayload());
+      if (!target) return send(res, 404, { error: 'unknown project' });
+      if (target.archived) projects.update(target.id, { archived: false }); // opening from "All projects" restores it
+      activate(projects.get(target.id));
+      return send(res, 200, { ...projectsPayload(), restored: target.archived });
     }
     if ((m = p.match(/^\/api\/projects\/([a-z0-9-]+)$/)) && req.method === 'PATCH') {
       const b = await readBody(req);
-      if (!projects.get(m[1])) return send(res, 404, { error: 'unknown project' });
-      if (b.archived && m[1] === project.id) return send(res, 400, { error: 'Switch to another project before archiving this one.' });
+      const cur = projects.get(m[1]);
+      if (!cur) return send(res, 404, { error: 'unknown project' });
       const patch = {};
       if (b.name != null) patch.name = String(b.name).trim() || undefined;
-      if (Array.isArray(b.folders)) patch.folders = b.folders.filter(f => String(f).trim()).map(f => validateFolder(String(f), config.dir, HOME));
-      if (b.archived != null) patch.archived = Boolean(b.archived);
+      if (Array.isArray(b.folders)) {
+        // Folders the project already has are kept as they are (even when missing:
+        // "Folder not found" must never block other edits). New ones are validated,
+        // and a folder belongs to one project only.
+        patch.folders = b.folders.map(String).filter(f => f.trim()).map(f => {
+          if (cur.folders.includes(f)) return f;
+          const v = validateFolder(f, config.dir, HOME);
+          const owner = projects.matchFolder(v);
+          if (owner.kind === 'exact' && owner.project.id !== cur.id) throw new Error(`That folder already belongs to ${owner.project.name}.`);
+          return v;
+        });
+      }
+      if (b.hideRecent != null) patch.hideRecent = Boolean(b.hideRecent);
+      // "Start without a folder" / a rename: the first-run project is now a real one
+      if (b.placeholder === false || patch.name) patch.placeholder = false;
+      let switched = null;
+      if (b.archived != null) {
+        patch.archived = Boolean(b.archived);
+        if (patch.archived && m[1] === project.id) { // archiving the open project: move to the most recent other one first
+          const next = projects.recent(1000).find(x => x.id !== m[1]);
+          if (!next) return send(res, 400, { error: `${cur.name} is your only project. Open another folder before archiving it.` });
+          activate(next);
+          switched = next.id;
+        }
+      }
+      if (patch.archived === false) patch.hideRecent = false;
       const updated = projects.update(m[1], patch);
       if (m[1] === project.id) project.name = updated.name; // brain.project is the same object
+      return send(res, 200, { ...projectsPayload(), switched });
+    }
+    // Delete an UNUSED project (Undo right after "Open folder…"). Used ones can only be archived.
+    if ((m = p.match(/^\/api\/projects\/([a-z0-9-]+)$/)) && req.method === 'DELETE') {
+      const target = projects.get(m[1]);
+      if (!target) return send(res, 404, { error: 'unknown project' });
+      if (!projects.isEmpty(target.id)) return send(res, 400, { error: `${target.name} already has chats or notes, so it can't be undone. Archive it instead.` });
+      const { switchTo } = await readBody(req);
+      if (target.id === project.id) {
+        const back = [projects.get(String(switchTo || ''))].concat(projects.recent(1000)).find(x => x && !x.archived && x.id !== target.id)
+          || projects.create({ name: 'My company', placeholder: true });
+        activate(back);
+      }
+      projects.remove(target.id);
+      config.removeProject(target.id);
       return send(res, 200, projectsPayload());
     }
 
@@ -542,10 +647,29 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // ---- inboxes: tasks specialists handed to each other, visible to the founder
+    if ((m = p.match(/^\/api\/inbox\/([a-z0-9-]+)$/)) && req.method === 'GET') {
+      if (!roles[m[1]]) return send(res, 404, { error: 'unknown role' });
+      return send(res, 200, brain.inboxItems(m[1]).map(i => ({ role: m[1], ...i })));
+    }
+    // The founder closes a task (done, or no longer needed). `raw` is the exact line.
+    if ((m = p.match(/^\/api\/inbox\/([a-z0-9-]+)\/close$/)) && req.method === 'POST') {
+      if (!roles[m[1]]) return send(res, 404, { error: 'unknown role' });
+      const { raw, note = '' } = await readBody(req);
+      const file = `inbox/${m[1]}.md`;
+      const lines = brain.read(file).split('\n');
+      const i = lines.findIndex(l => l === raw && /^\s*- \[ \]/.test(l));
+      if (i < 0) return send(res, 404, { error: 'That task is no longer open. Refresh.' });
+      const why = String(note).trim();
+      lines[i] = lines[i].replace('- [ ]', '- [x]') + ` → closed by founder${why ? `: ${why.replace(/\s+/g, ' ').slice(0, 200)}` : ''}`;
+      memory.write(file, lines.join('\n'), { by: 'founder', summary: `closed task: ${lines[i].slice(0, 120)}` });
+      return send(res, 200, brain.inboxItems(m[1]).map(x => ({ role: m[1], ...x })));
+    }
+
     // ---- Today: everything that needs attention, in one call
     if (p === '/api/today' && req.method === 'GET') {
-      const inbox = roleIds().flatMap(r => brain.read(`inbox/${r}.md`).split('\n').filter(l => /^\s*- \[ \]/.test(l))
-        .map(l => ({ role: r, text: l.replace(/^\s*- \[ \]\s*/, '') })));
+      const inbox = roleIds().flatMap(r => brain.inboxItems(r).map(i => ({ role: r, ...i })))
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
       const todayIso = new Date().toISOString().slice(0, 10);
       return send(res, 200, {
         usage: usage.summary(),
@@ -728,7 +852,7 @@ if (require.main === module) {
     console.log(`  memory     shared brain on, auto-capture ${capture.enabled ? 'on' : 'off'}${memoryCreated.length ? `  (created ${memoryCreated.join(', ')})` : ''}`);
     console.log(`  brain      ${brain.root}${seeded ? `  (${seeded} new file(s) created)` : ''}`);
     if (migration?.migrated) console.log(`  moved      your data into projects/${migration.id}/ (backup kept in ${migration.backup ? path.basename(migration.backup) : 'the .backup folder'})`);
-    if (launchPath && !launchMatch) console.log(`  ⚠ no project links ${launchPath}; create one in the app (project menu → New project)`);
+    if (launchPath && !launchMatch) console.log(`  new folder ${launchPath}: the app opens it as a new project`);
     console.log(`\n${projects.summary({ configFile: config.file, active: project.id })}\n`);
   });
 }
@@ -736,6 +860,9 @@ if (require.main === module) {
 // Getters: these change when the founder switches projects.
 module.exports = {
   server, roles, config, approvals, usage, projects, notify, API_TOKEN, openProject,
+  setFolderPicker: fn => { pickFolder = fn; }, // tests
+  setFolderRevealer: fn => { revealFolder = fn; }, // tests
+  norm,
   get project() { return project; }, get pconfig() { return pconfig; }, get lawPack() { return lawPack; },
   get crew() { return crew; }, get brain() { return brain; }, get memory() { return memory; }, get capture() { return capture; },
   get business() { return business; }, get automations() { return automations; }, get team() { return team; },
