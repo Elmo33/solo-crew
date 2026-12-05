@@ -28,7 +28,7 @@ test('agent engine: gate, approvals, consults, memory and session resume', { tim
   const ws = path.join(brain.root, 'files', 'engineer');
 
   let mainCalls = 0;
-  const seen = { results: null, consultSystem: '', resumeMessages: 0 };
+  const seen = { results: null, consultSystem: '', resumeMessages: 0, lastMainSystem: '' };
   const fake = await startFake(b => {
     const sys = systemText(b);
     if (sys.includes('BEING CONSULTED') && sys.includes('Legal')) {
@@ -37,6 +37,7 @@ test('agent engine: gate, approvals, consults, memory and session resume', { tim
     }
     if (!sys.includes('You are the **Engineer**')) return { content: [{ type: 'text', text: 'side' }], stop_reason: 'end_turn' };
     mainCalls++;
+    seen.lastMainSystem = sys;
     const lu = lastUser(b);
     const hasResults = Array.isArray(lu?.content) && lu.content.some(c => c.type === 'tool_result');
     if (mainCalls === 1) {
@@ -109,7 +110,12 @@ test('agent engine: gate, approvals, consults, memory and session resume', { tim
     assert.strictEqual(brain.loadConversation('legal').messages[0].via, 'engineer');
 
     // second turn resumes the same session (history is sent to the model)
+    // and picks up changes made in between (fresh instructions every message)
+    brain.write('company.md', brain.read('company.md') + '\n- FRESH-FACT-42\n');
+    config.setRoleAccess('qa', { folders: [{ path: repo, write: false }], commands: false });
     const text2 = await crew.chat('engineer', 'Anything else?', () => {});
+    assert.match(seen.lastMainSystem, /FRESH-FACT-42/);
+    assert.match(seen.lastMainSystem, /`qa` \(QA\)[^\n]*folders: /);
     assert.strictEqual(text2, 'Second turn reply.');
     assert.ok(seen.resumeMessages >= 3, `expected resumed history, got ${seen.resumeMessages} messages`);
   } finally {

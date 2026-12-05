@@ -188,9 +188,13 @@ class AgentCrew {
       brainContext(this.brain, roleId, this.roles),
       `Today is ${new Date().toISOString().slice(0, 10)}.`,
     ].filter(Boolean).join('\n\n');
+    // snapshot: false = rebuild the instructions on EVERY message. By default
+    // the SDK records them on a chat's first message and reuses that copy
+    // forever, so changes to the company brain or to access settings would
+    // never reach an ongoing chat.
     return ENGINEERING.has(roleId) && !consult
-      ? { type: 'preset', preset: 'claude_code', append: parts }
-      : parts;
+      ? { type: 'preset', preset: 'claude_code', append: parts, snapshot: false }
+      : { type: 'custom', prompt: parts, snapshot: false };
   }
 
   // One agent run. Returns { text, sessionId }.
