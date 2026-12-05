@@ -234,7 +234,7 @@ class Crew {
   }
 
   // Run one founder message through an agent. emit(event) streams progress.
-  async chat(roleId, userText, emit = () => {}, signal) {
+  async chat(roleId, userText, emit = () => {}, signal, attachments = []) {
     if (!this.roles[roleId]) throw new Error(`Unknown role: ${roleId}`);
     if (this.busy.has(roleId)) throw new Error(`${this.roles[roleId].title} is still working on your last message`);
     this.busy.add(roleId);
@@ -245,13 +245,14 @@ class Crew {
       const history = convo.messages.slice(-this.historyLimit).map(m => ({ role: m.role, text: m.text }));
       // Some APIs reject a history starting with an assistant turn.
       while (history.length && history[0].role !== 'user') history.shift();
-      history.push({ role: 'user', text: userText });
+      const { inlineNote } = require('./attachments');
+      history.push({ role: 'user', text: (userText || '(see attached)') + inlineNote(this.brain, attachments) });
 
       const text = await this.loop({ roleId, history, consult: null, record, depth: 0, signal });
 
       // Re-read before saving: this role may have been consulted meanwhile.
       this.appendToConversation(roleId, [
-        { role: 'user', text: userText },
+        { role: 'user', text: userText, ...(attachments.length ? { attachments } : {}) },
         { role: 'assistant', text, events },
       ]);
       emit({ type: 'done', text, events });

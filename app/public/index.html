@@ -35,19 +35,31 @@
             <p id="roleTagline" class="muted small"></p>
           </div>
         </div>
+        <button id="filesBtn" class="ghost" title="Files shared with or saved by this specialist" aria-label="Files">📁<span class="hide-mobile">Files</span></button>
         <button id="newChatBtn" class="ghost" title="Archive this conversation and start fresh" aria-label="New chat">＋<span class="hide-mobile">New chat</span></button>
       </header>
 
       <div id="messages" aria-live="polite"></div>
 
+      <aside id="filesPanel" class="files-panel" hidden aria-label="Files">
+        <div class="files-head"><b id="filesTitle">Files</b><button class="ghost" id="filesClose" aria-label="Close files">✕</button></div>
+        <p class="muted small files-intro">Everything you've sent this specialist and everything it saved, newest first. Stored in <code id="filesDir"></code>.</p>
+        <div id="filesList" class="files-list"></div>
+      </aside>
+      <div id="dropOverlay" class="drop-overlay" hidden><div>Drop files to attach</div></div>
       <div class="composer-wrap">
+        <div id="tray" class="tray" hidden></div>
         <form id="composer">
+          <button id="attachBtn" type="button" class="attach-btn" aria-label="Attach files" title="Attach files (or drop / paste them)">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg>
+          </button>
+          <input id="fileInput" type="file" multiple hidden>
           <textarea id="input" rows="1" placeholder="Message…" autocomplete="off" aria-label="Message"></textarea>
           <button id="sendBtn" type="submit" class="primary">Send</button>
         </form>
         <div class="composer-meta">
           <div id="hints" class="hints"></div>
-          <span class="kbd-hint">Enter sends, Shift+Enter adds a line, @ mentions a colleague</span>
+          <span class="kbd-hint">Enter to send, Shift+Enter for a new line</span>
         </div>
       </div>
     </section>

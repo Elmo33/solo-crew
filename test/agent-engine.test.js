@@ -28,7 +28,7 @@ test('agent engine: gate, approvals, consults, memory and session resume', { tim
   const ws = path.join(brain.root, 'files', 'engineer');
 
   let mainCalls = 0;
-  const seen = { results: null, consultSystem: '', resumeMessages: 0, lastMainSystem: '' };
+  const seen = { results: null, consultSystem: '', resumeMessages: 0, lastMainSystem: '', lastUserText: '' };
   const fake = await startFake(b => {
     const sys = systemText(b);
     if (sys.includes('BEING CONSULTED') && sys.includes('Legal')) {
@@ -60,6 +60,7 @@ test('agent engine: gate, approvals, consults, memory and session resume', { tim
       return { content: [{ type: 'text', text: 'All done.' }], stop_reason: 'end_turn' };
     }
     seen.resumeMessages = b.messages.length;
+    seen.lastUserText = JSON.stringify(lu?.content || '');
     return { content: [{ type: 'text', text: 'Second turn reply.' }], stop_reason: 'end_turn' };
   });
 
@@ -118,6 +119,18 @@ test('agent engine: gate, approvals, consults, memory and session resume', { tim
     assert.match(seen.lastMainSystem, /`qa` \(QA\)[^\n]*folders: /);
     assert.strictEqual(text2, 'Second turn reply.');
     assert.ok(seen.resumeMessages >= 3, `expected resumed history, got ${seen.resumeMessages} messages`);
+
+    // attachments: saved in the role's scratch folder, listed for the agent, readable through the gate
+    const { saveUpload } = require('../app/attachments');
+    const { decide } = require('../app/gate');
+    const att = saveUpload(brain, 'engineer', 'screenshot.png', Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    await crew.chat('engineer', 'What is in this screenshot?', () => {}, undefined, [att]);
+    const abs = brain.resolve(att.path);
+    assert.ok(seen.lastUserText.includes(path.basename(abs)), 'agent is told where the file is');
+    assert.match(seen.lastUserText, /Read tool/);
+    const ctx = { role: 'engineer', consult: false, cwd: repo, workspace: fs.realpathSync(ws), folders: [{ path: repo, write: true }], brainRoot: brain.root, configDir: config.dir, commands: true, integrations: {}, grants: { tools: [], domains: [] } };
+    assert.strictEqual(decide('Read', { file_path: abs }, ctx).decision, 'allow');
+    assert.deepStrictEqual(brain.loadConversation('engineer').messages.at(-2).attachments.map(a => a.name), ['screenshot.png']);
   } finally {
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
     Object.assign(process.env, saved);

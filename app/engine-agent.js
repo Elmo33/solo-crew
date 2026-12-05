@@ -16,6 +16,7 @@ const path = require('path');
 const { decide } = require('./gate');
 const { brainContext, handleBrainTool, normalizeRole, CONSULT_PROTOCOL } = require('./agents');
 const { vercelTools } = require('./vercel-tools');
+const { promptNote, filesSection } = require('./attachments');
 
 let sdkPromise;
 function loadSdk() {
@@ -185,6 +186,7 @@ class AgentCrew {
       accessSummary({ access, integrations, workspace }),
       SECURITY_RULES,
       consult ? '' : this.teamSection(roleId),
+      filesSection(this.brain, roleId),
       brainContext(this.brain, roleId, this.roles),
       `Today is ${new Date().toISOString().slice(0, 10)}.`,
     ].filter(Boolean).join('\n\n');
@@ -344,7 +346,7 @@ class AgentCrew {
     this.brain.saveConversation(roleId, convo);
   }
 
-  async chat(roleId, userText, emit = () => {}, signal) {
+  async chat(roleId, userText, emit = () => {}, signal, attachments = []) {
     if (!this.roles[roleId]) throw new Error(`Unknown role: ${roleId}`);
     if (this.busy.has(roleId)) throw new Error(`${this.roles[roleId].title} is still working on your last message`);
     this.busy.add(roleId);
@@ -357,17 +359,18 @@ class AgentCrew {
       const convo = this.brain.loadConversation(roleId);
       let result;
       try {
-        result = await this.run({ roleId, prompt: userText, resume: convo.sessionId, record, emit, abort });
+        const prompt = (userText || '(see the attached files)') + promptNote(this.brain, attachments);
+        result = await this.run({ roleId, prompt, resume: convo.sessionId, record, emit, abort });
       } catch (e) {
         if (abort.signal.aborted || !convo.sessionId || !/session|resume|conversation/i.test(e.message)) throw e;
         // The saved session is gone (e.g. Claude Code data cleared): start a new
         // one with a short recap so the specialist keeps the thread.
         const recap = convo.messages.slice(-8).map(m => `${m.role === 'user' ? 'Founder' : 'You'}: ${m.text.slice(0, 600)}`).join('\n\n');
-        result = await this.run({ roleId, prompt: `(Earlier in this chat:)\n${recap}\n\n(New message:)\n${userText}`, record, emit, abort });
+        result = await this.run({ roleId, prompt: `(Earlier in this chat:)\n${recap}\n\n(New message:)\n${userText}${promptNote(this.brain, attachments)}`, record, emit, abort });
       }
       if (abort.signal.aborted) throw new Error('Stopped.');
       this.appendToConversation(roleId, [
-        { role: 'user', text: userText },
+        { role: 'user', text: userText, ...(attachments.length ? { attachments } : {}) },
         { role: 'assistant', text: result.text, events },
       ], { sessionId: result.sessionId });
       emit({ type: 'done', text: result.text, events });

@@ -103,6 +103,8 @@ You can use OpenAI, OpenRouter or a local model (Ollama) with `CREW_PROVIDER=ope
             └──save_my_notes► roles/marketing.md          (Marketing's long-term memory)
 ```
 
+**Files:** drop files or images into a chat, paste a screenshot, or click the 📎 paperclip. Up to 10 files of 25 MB each per message. They're saved in that specialist's folder (`~/.solo-crew/files/<role>/uploads`), and the specialist opens them like any other file, images and PDFs included. Each upload is indexed with the message it came with. Every specialist is told what's in its folder, and **📁 Files** in the chat header lists everything it received or saved. Click any file to open it.
+
 **Every request** to a specialist includes its job description, the shared team rules, `company.md`, its own notes, its own inbox and the latest decisions. The Chief of Staff also sees every open inbox item across the team, which makes it good for "what should I do today?".
 
 **Agents can use these tools:**
@@ -181,7 +183,6 @@ The code is small on purpose: `app/server.js` (HTTP and SSE), `app/engine-agent.
 ## Roadmap
 
 - Token-by-token streaming (today you see live progress: consults, handoffs, saves)
-- File and image uploads (attach a contract for Legal, a screenshot for the Designer)
 - One-click OAuth for integrations (today: tokens)
 - More built-in integrations (Stripe, Metricool, Google Analytics, Gmail)
 - "Meeting" mode: put one question to several specialists and get a joint recommendation

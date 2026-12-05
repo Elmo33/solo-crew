@@ -36,6 +36,7 @@ const { createProvider } = require('./providers');
 const { Config, INTEGRATION_TYPES, newToken } = require('./config');
 const { Approvals } = require('./approvals');
 const { testVercel } = require('./vercel-tools');
+const attachments = require('./attachments');
 
 const HOME = path.resolve((process.env.CREW_HOME || path.join(os.homedir(), '.solo-crew')).replace(/^~(?=$|[/\\])/, os.homedir()));
 const PORT = Number(process.env.CREW_PORT || 4747);
@@ -78,6 +79,19 @@ function send(res, status, body, type = 'application/json') {
   res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
   res.end(type === 'application/json' ? JSON.stringify(body) : body);
 }
+function readRaw(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', c => {
+      size += c.length;
+      if (size > limit) { reject(Object.assign(new Error(`file is larger than ${Math.round(limit / 1048576)} MB`), { status: 413 })); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
 function readBody(req, limit = 2_000_000) {
   return new Promise((resolve, reject) => {
     let data = '';
@@ -89,7 +103,7 @@ function readBody(req, limit = 2_000_000) {
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 
 const SECURITY_HEADERS = {
-  'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
   'x-frame-options': 'DENY',
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
@@ -230,8 +244,9 @@ const server = http.createServer(async (req, res) => {
       const roleId = m[1];
       if (!roles[roleId]) return send(res, 404, { error: 'unknown role' });
       if (!provider.configured) return send(res, 400, { error: `No API key: set ${provider.missing} in .env and restart.` });
-      const { text } = await readBody(req);
-      if (!text || !String(text).trim()) return send(res, 400, { error: 'empty message' });
+      const { text, attachments: attachList } = await readBody(req);
+      const files = attachments.resolveAttachments(brain, roleId, attachList);
+      if ((!text || !String(text).trim()) && !files.length) return send(res, 400, { error: 'empty message' });
 
       // Server-sent events: progress (consults, handoffs, memory) then the final reply.
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
@@ -241,13 +256,38 @@ const server = http.createServer(async (req, res) => {
       const ac = new AbortController();
       res.on('close', () => { if (!res.writableFinished) ac.abort(); });
       try {
-        await crew.chat(roleId, String(text).trim(), emit, ac.signal);
+        attachments.noteUploads(brain, roleId, files, text);
+        await crew.chat(roleId, String(text || '').trim(), emit, ac.signal, files);
       } catch (e) {
         emit({ type: 'error', error: ac.signal.aborted ? 'Stopped.' : e.message });
       } finally {
         clearInterval(ping);
         res.end();
       }
+      return;
+    }
+
+    // ---- chat attachments
+    if ((m = p.match(/^\/api\/uploads\/([a-z-]+)$/)) && req.method === 'POST') {
+      if (!roles[m[1]]) return send(res, 404, { error: 'unknown role' });
+      let name = 'file';
+      try { name = decodeURIComponent(String(req.headers['x-file-name'] || 'file')); } catch { /* keep default */ }
+      const buf = await readRaw(req, attachments.MAX_BYTES);
+      if (!buf.length) return send(res, 400, { error: 'empty file' });
+      return send(res, 200, attachments.saveUpload(brain, m[1], name, buf));
+    }
+    if ((m = p.match(/^\/api\/files\/([a-z-]+)$/)) && req.method === 'GET') {
+      if (!roles[m[1]]) return send(res, 404, { error: 'unknown role' });
+      return send(res, 200, attachments.listFiles(brain, m[1]));
+    }
+    if (p === '/api/files' && req.method === 'GET') {
+      const rel = String(url.searchParams.get('path') || '');
+      if (!/^files\/[a-z-]+\//.test(rel) || rel.split(/[\\/]/).includes('..')) return send(res, 400, { error: 'invalid path' });
+      const full = brain.resolve(rel);
+      if (!fs.existsSync(full) || !fs.statSync(full).isFile()) return send(res, 404, { error: 'file not found' });
+      const name = attachments.describe(brain, rel).name;
+      res.writeHead(200, attachments.serveHeaders(attachments.typeOf(name), name));
+      fs.createReadStream(full).pipe(res);
       return;
     }
 
@@ -266,7 +306,7 @@ const server = http.createServer(async (req, res) => {
     }
     send(res, 404, { error: 'not found' });
   } catch (e) {
-    if (!res.headersSent) send(res, 400, { error: e.message });
+    if (!res.headersSent) send(res, e.status || 400, { error: e.message });
     else res.end();
   }
 });

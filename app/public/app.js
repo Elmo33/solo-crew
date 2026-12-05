@@ -79,6 +79,8 @@ async function selectRole(id) {
   $('#input').placeholder = `Message ${r.title}…`;
   renderRoles();
   renderHints();
+  renderTray();
+  $('#filesPanel').hidden = true;
   const convo = await api(`/api/conversations/${id}`);
   if (state.current !== id) return;
   const box = $('#messages');
@@ -177,7 +179,8 @@ function messageEl(m) {
     el.className = 'msg via';
     el.innerHTML = `<div class="via-note">${from.icon} Consulted by <b>${esc(from.title)}</b></div><div class="bubble md">${md(m.text.replace(/^\*\*[^*]+ asked:\*\*\s*/, ''))}</div>`;
   } else if (m.role === 'user') {
-    el.innerHTML = `<div class="bubble">${esc(m.text).replace(/\n/g, '<br>')}</div>`;
+    el.innerHTML = messageFilesHtml(m.attachments) + (m.text ? `<div class="bubble">${esc(m.text).replace(/\n/g, '<br>')}</div>` : '');
+    if (m.attachments?.length) queueMicrotask(() => hydrateThumbs(el));
   } else {
     const r = state.byId[state.current];
     el.dataset.group = r.group;
@@ -229,12 +232,17 @@ function updateComposer() {
 
 async function send(text) {
   const roleId = state.current;
-  if (!text.trim() || state.sending.has(roleId)) return;
+  const tray = trays[roleId] || [];
+  const files = tray.filter(f => f.status === 'ready').map(f => ({ name: f.name, path: f.path, size: f.size, type: f.type }));
+  if ((!text.trim() && !files.length) || state.sending.has(roleId)) return;
+  if (tray.some(f => f.status === 'uploading')) { toast('Wait for the files to finish uploading'); return; }
+  trays[roleId] = [];
+  renderTray();
   state.sending.add(roleId);
   pending[roleId] = { events: [] };
   const box = $('#messages');
   box.querySelector('.empty')?.remove();
-  box.appendChild(messageEl({ role: 'user', text }));
+  box.appendChild(messageEl({ role: 'user', text, attachments: files }));
   refreshPending(roleId);
   scrollDown(true);
   updateComposer(); renderRoles();
@@ -244,7 +252,7 @@ async function send(text) {
   pending[roleId].abort = () => ac.abort();
   try {
     const res = await fetch(`/api/chat/${roleId}`, {
-      method: 'POST', headers: HEADERS, body: JSON.stringify({ text }), signal: ac.signal,
+      method: 'POST', headers: HEADERS, body: JSON.stringify({ text, attachments: files.map(f => f.path) }), signal: ac.signal,
     });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
     const reader = res.body.getReader();
@@ -300,7 +308,8 @@ $('#composer').addEventListener('submit', e => {
   }
   const input = $('#input');
   const text = input.value;
-  if (!text.trim() || state.sending.has(state.current)) return;
+  const ready = (trays[state.current] || []).some(f => f.status === 'ready');
+  if ((!text.trim() && !ready) || state.sending.has(state.current)) return;
   input.value = ''; autosize();
   send(text);
 });
@@ -428,6 +437,162 @@ async function loadConfig() {
   } else banner.hidden = true;
   updateComposer();
 }
+
+// --------------------------------------------------------- attachments
+const MAX_FILE = 25 * 1024 * 1024;
+const MAX_FILES = 10;
+const trays = {};          // roleId -> [{ id, name, size, type, path, status, localUrl, error }]
+const blobCache = new Map(); // brain path -> object URL
+const OPEN_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>';
+const fileIcon = type => (type?.startsWith('image/') ? '🖼️' : type === 'application/pdf' ? '📄' : type?.startsWith('text/') ? '📝' : '📦');
+const isImg = type => /^image\/(png|jpeg|gif|webp)$/.test(type || '');
+const fmtSize = n => (n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+const guessType = f => f.type || ({ md: 'text/plain', csv: 'text/plain', json: 'text/plain', txt: 'text/plain', pdf: 'application/pdf' }[f.name.split('.').pop().toLowerCase()] || '');
+
+function addFiles(fileList) {
+  const roleId = state.current;
+  const tray = (trays[roleId] ||= []);
+  for (const f of fileList) {
+    if (tray.length >= MAX_FILES) { toast(`At most ${MAX_FILES} files per message`, true); break; }
+    const item = { id: Math.random().toString(36).slice(2), name: f.name || 'pasted-image.png', size: f.size, type: guessType(f), status: 'uploading' };
+    if (isImg(item.type)) item.localUrl = URL.createObjectURL(f);
+    tray.push(item);
+    if (f.size > MAX_FILE) { item.status = 'failed'; item.error = 'Larger than 25 MB'; continue; }
+    if (!f.size) { item.status = 'failed'; item.error = 'Empty file'; continue; }
+    fetch(`/api/uploads/${roleId}`, {
+      method: 'POST', body: f,
+      headers: { 'x-crew-token': TOKEN, 'x-file-name': encodeURIComponent(item.name), 'content-type': 'application/octet-stream' },
+    }).then(async res => {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      Object.assign(item, { status: 'ready', path: data.path, type: data.type, size: data.size });
+      if (item.localUrl) blobCache.set(data.path, item.localUrl);
+    }).catch(err => { item.status = 'failed'; item.error = err.message; })
+      .finally(() => { if (state.current === roleId) renderTray(); updateComposer(); });
+  }
+  renderTray();
+  updateComposer();
+  $('#input').focus();
+}
+
+function chipHtml(item, { removable = false, openable = false } = {}) {
+  const thumb = item.localUrl || (item.path && blobCache.get(item.path));
+  const status = item.status === 'uploading' ? '<span class="spinner"></span> Uploading' : item.status === 'failed' ? esc(item.error || 'Upload failed') : fmtSize(item.size);
+  return `<div class="file-chip ${esc(item.status || '')}" data-file-id="${esc(item.id || '')}" data-path="${esc(item.path || '')}" data-type="${esc(item.type || '')}" data-name="${esc(item.name)}">
+    <span class="thumb">${thumb && isImg(item.type) ? `<img src="${thumb}" alt="">` : fileIcon(item.type)}</span>
+    <span class="meta"><span class="name" title="${esc(item.name)}">${esc(item.name)}</span><span class="size">${status}</span></span>
+    ${openable && item.path ? `<button type="button" class="open" data-open title="Open ${esc(item.name)}" aria-label="Open ${esc(item.name)}">${OPEN_ICON}</button>` : ''}
+    ${removable ? `<button type="button" class="x" data-remove title="Remove" aria-label="Remove ${esc(item.name)}">✕</button>` : ''}
+  </div>`;
+}
+
+function renderTray() {
+  const tray = trays[state.current] || [];
+  const el = $('#tray');
+  el.hidden = !tray.length;
+  el.innerHTML = tray.map(i => chipHtml(i, { removable: true, openable: i.status === 'ready' })).join('');
+}
+$('#tray').addEventListener('click', e => {
+  const chip = e.target.closest('.file-chip');
+  if (!chip) return;
+  if (e.target.closest('[data-remove]')) {
+    const tray = trays[state.current] || [];
+    const i = tray.findIndex(t => t.id === chip.dataset.fileId);
+    if (i >= 0) tray.splice(i, 1);
+    renderTray(); updateComposer();
+  } else if (e.target.closest('[data-open]')) openFile(chip.dataset.path, chip.dataset.type, chip.dataset.name);
+});
+
+// Attachments on sent messages: image thumbnails and file chips, each openable.
+function messageFilesHtml(files = []) {
+  if (!files.length) return '';
+  return `<div class="msg-files">${files.map(f => isImg(f.type)
+    ? `<button type="button" class="image-chip" data-open-path="${esc(f.path)}" data-type="${esc(f.type)}" data-name="${esc(f.name)}" title="Open ${esc(f.name)}">
+         <img alt="${esc(f.name)}" data-src-path="${esc(f.path)}"${blobCache.has(f.path) ? ` src="${blobCache.get(f.path)}"` : ''}><span class="open-badge">${OPEN_ICON}</span></button>`
+    : chipHtml({ ...f, status: 'ready' }, { openable: true })).join('')}</div>`;
+}
+async function blobUrl(rel, type) {
+  if (blobCache.has(rel)) return blobCache.get(rel);
+  const res = await fetch(`/api/files?path=${encodeURIComponent(rel)}`, { headers: { 'x-crew-token': TOKEN } });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'could not load the file');
+  const buf = await res.arrayBuffer();
+  // Only image/pdf/plain text are ever opened in the browser; nothing that can run script.
+  const safeType = isImg(type) || type === 'application/pdf' ? type : type?.startsWith('text/') ? 'text/plain;charset=utf-8' : 'application/octet-stream';
+  const url = URL.createObjectURL(new Blob([buf], { type: safeType }));
+  blobCache.set(rel, url);
+  return url;
+}
+async function openFile(rel, type, name) {
+  const viewable = isImg(type) || type === 'application/pdf' || type?.startsWith('text/');
+  const win = viewable ? window.open('', '_blank') : null; // open synchronously so popup blockers allow it
+  try {
+    const url = await blobUrl(rel, type);
+    if (win) { win.location.href = url; return; }
+    const a = document.createElement('a');
+    a.href = url; a.download = name || 'file'; document.body.appendChild(a); a.click(); a.remove();
+  } catch (e) {
+    win?.close();
+    toast(e.message, true);
+  }
+}
+function hydrateThumbs(root) {
+  root.querySelectorAll('img[data-src-path]:not([src])').forEach(async img => {
+    try { img.src = await blobUrl(img.dataset.srcPath, 'image/png'); } catch { img.alt = 'Image unavailable'; }
+  });
+}
+$('#messages').addEventListener('click', e => {
+  const imgBtn = e.target.closest('[data-open-path]');
+  if (imgBtn) return openFile(imgBtn.dataset.openPath, imgBtn.dataset.type, imgBtn.dataset.name);
+  const chip = e.target.closest('.file-chip');
+  if (chip && chip.dataset.path) openFile(chip.dataset.path, chip.dataset.type, chip.dataset.name);
+});
+
+// Files panel: quick access to everything shared with / saved by this specialist.
+async function openFilesPanel() {
+  const roleId = state.current;
+  const r = state.byId[roleId];
+  $('#filesTitle').textContent = `${r.title}'s files`;
+  $('#filesDir').textContent = `${state.config.brain}/files/${roleId}`;
+  $('#filesPanel').hidden = false;
+  $('#filesList').innerHTML = '<div class="empty-state"><span class="spinner"></span></div>';
+  const files = await api(`/api/files/${roleId}`);
+  if (state.current !== roleId) return;
+  $('#filesList').innerHTML = files.length ? files.map(f => `
+    <button class="file-row" data-open-path="${esc(f.path)}" data-type="${esc(f.type)}" data-name="${esc(f.name)}" title="Open ${esc(f.name)}">
+      <span class="thumb">${isImg(f.type) ? `<img alt="" data-src-path="${esc(f.path)}"${blobCache.has(f.path) ? ` src="${blobCache.get(f.path)}"` : ''}>` : fileIcon(f.type)}</span>
+      <span class="meta"><span class="name">${esc(f.name)}</span>
+        <span class="sub">${f.source === 'upload' ? 'From you' : `Saved by ${esc(r.title)}`}, ${new Date(f.modified).toLocaleDateString()}, ${fmtSize(f.size)}</span>
+        ${f.context ? `<span class="sub">"${esc(f.context)}"</span>` : ''}</span>
+      <span class="open-icon">${OPEN_ICON}</span>
+    </button>`).join('') : '<div class="empty-state">No files yet. Drop a file into the chat or click the paperclip.</div>';
+  hydrateThumbs($('#filesList'));
+}
+$('#filesBtn').addEventListener('click', () => ($('#filesPanel').hidden ? openFilesPanel() : ($('#filesPanel').hidden = true)));
+$('#filesClose').addEventListener('click', () => { $('#filesPanel').hidden = true; });
+$('#filesList').addEventListener('click', e => {
+  const b = e.target.closest('[data-open-path]');
+  if (b) openFile(b.dataset.openPath, b.dataset.type, b.dataset.name);
+});
+
+$('#attachBtn').addEventListener('click', () => $('#fileInput').click());
+$('#fileInput').addEventListener('change', e => { addFiles([...e.target.files]); e.target.value = ''; });
+$('#input').addEventListener('paste', e => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (files.length) { e.preventDefault(); addFiles(files); }
+});
+let dragDepth = 0;
+const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
+$('#chatView').addEventListener('dragenter', e => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; $('#dropOverlay').hidden = false; });
+$('#chatView').addEventListener('dragover', e => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
+$('#chatView').addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('#dropOverlay').hidden = true; } });
+$('#chatView').addEventListener('drop', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); dragDepth = 0; $('#dropOverlay').hidden = true;
+  addFiles([...e.dataTransfer.files]);
+});
+// Dropping a file anywhere else must not navigate away from the app.
+window.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+window.addEventListener('drop', e => { if (hasFiles(e)) e.preventDefault(); });
 
 // -------------------------------------------------------------- toasts
 function toast(text, bad = false) {

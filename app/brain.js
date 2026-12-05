@@ -68,7 +68,7 @@ class Brain {
       if (!fs.existsSync(dir)) return;
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) { if (entry.name !== 'conversations') walk(full); }
+        if (entry.isDirectory()) { if (!(dir === this.root && ['conversations', 'files'].includes(entry.name))) walk(full); }
         else if (entry.name.endsWith('.md')) out.push(path.relative(this.root, full).split(path.sep).join('/'));
       }
     };
