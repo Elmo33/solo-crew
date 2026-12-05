@@ -156,8 +156,15 @@ function decideInner(tool, input, ctx) {
     const crewPort = String(process.env.CREW_PORT || 4747);
     const touchesLocal = new RegExp(`(localhost|127\\.\\d+\\.\\d+\\.\\d+|0\\.0\\.0\\.0|\\[?::1\\]?):${crewPort}\\b|crew-token|/api/approvals`, 'i').test(cmd);
     const touchesSecrets = SECRET_PATTERNS.some(re => cmd.split(/\s+/).some(w => re.test(w.replace(/^['"]|['"]$/g, '')))) || /\b(printenv|env)\b|\$\{?[A-Z_]*(TOKEN|KEY|SECRET|PASSWORD)/.test(cmd);
-    const touchesData = /\.solo-crew\b/i.test(scrubbed);
     const card = { summary: input.description ? short(input.description) : 'Run a command', detail: cmd };
+    // Reading this project's own brain (grep facts.md, cat inbox/*.md) is fine: the file tools
+    // allow it anyway. Only read-only commands, only this project, and never the parts the file
+    // tools keep private (other roles' chats, change history, uploads) or anything recursive.
+    const brainRead = /\.solo-crew\b/i.test(scrubbed) && ctx.brainRoot && !touchesSecrets && !touchesLocal
+      && !/conversations|\.history|uploads|(^|\s)-[a-zA-Z]*[rR]\b|--recursive|(^|[\s;&|])(find|rg|tree|du)(\s|$)/.test(cmd)
+      && classifyCommand(cmd, { cwd: ctx.cwd, roots: [ctx.brainRoot, ctx.workspace, ...ctx.folders.map(f => f.path)].filter(Boolean), writeRoots: [] }).kind === 'safe';
+    if (brainRead) return { decision: 'allow' };
+    const touchesData = /\.solo-crew\b/i.test(scrubbed);
     if (touchesSecrets || touchesLocal || touchesData) {
       return {
         decision: 'ask', risk: 'danger', ...card,

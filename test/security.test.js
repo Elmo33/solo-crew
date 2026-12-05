@@ -100,6 +100,33 @@ test('commands (hands-off): harm outside the project, system changes, secrets an
   assert.strictEqual(decide('Bash', { command: 'ls' }, ctx({ consult: true })).decision, 'deny');
 });
 
+test('commands: reading this project\'s own brain runs; other projects, private parts and writes still ask', () => {
+  const c = ctx();
+  const data = path.join(c.root, '.solo-crew');
+  const brain = path.join(data, 'projects', 'solo-crew');
+  for (const d of ['inbox', 'roles', 'conversations', path.join('..', 'other')]) fs.mkdirSync(path.join(brain, d), { recursive: true });
+  fs.mkdirSync(path.join(data, 'me'), { recursive: true });
+  fs.writeFileSync(path.join(brain, 'decisions.md'), '- x\n');
+  fs.writeFileSync(path.join(data, 'me', 'private.md'), 'secret\n');
+  fs.writeFileSync(path.join(brain, 'conversations', 'x.json'), '{}');
+  c.brainRoot = brain; c.dataRoot = data;
+  const b = brain.replace(/\\/g, '/');
+  const allow = [
+    `cd "${b}" && grep -nE '\\d{4}-\\d{2}-\\d{2} (from [a-z-]+:|\\[[a-z-]+\\])' inbox/*.md decisions.md roles/*.md | cut -c1-140`,
+    `cat "${b}/decisions.md"`, `wc -l "${b}/decisions.md"`,
+  ];
+  for (const cmd of allow) assert.strictEqual(decide('Bash', { command: cmd }, c).decision, 'allow', cmd);
+  const ask = [
+    `cat "${path.join(data, 'me', 'private.md').replace(/\\/g, '/')}"`,       // your private list
+    `ls "${path.join(data, 'projects', 'other').replace(/\\/g, '/')}"`,         // another project
+    `cd "${b}" && grep -r secret .`,                                              // recursive: would reach private chats
+    `cd "${b}" && cat conversations/legal/x.json`,                                // another role's chat
+    `cd "${b}" && sed -i 's/a/b/' decisions.md`,                                  // writing the brain
+    `cd "${b}" && echo x > decisions.md`,
+  ];
+  for (const cmd of ask) assert.strictEqual(decide('Bash', { command: cmd }, c).decision, 'ask', cmd);
+});
+
 test('commands in a folder the founder made read-only: only read-only ones run', () => {
   const r = ctx(); r.cwd = r.ro; r.folders = [{ path: r.ro, write: false }];
   assert.strictEqual(decide('Bash', { command: 'git status' }, r).decision, 'allow');

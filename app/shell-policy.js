@@ -107,7 +107,7 @@ const any = () => true;
 const SAFE = {
   ls: any, dir: any, pwd: any, cat: any, head: any, tail: any, wc: any, echo: any, which: any, where: any,
   file: any, stat: any, du: any, tree: any, basename: any, dirname: any, realpath: any, true: any, date: any, diff: any,
-  grep: any,
+  grep: any, cut: any, tr: any, nl: any,
   rg: a => !hasFlag(a, ['--pre', '--pre-glob', '-z', '--search-zip']),
   find: a => !a.some(x => /^-(exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/.test(x)),
   sort: a => !hasFlag(a, ['-o', '--output', '--compress-program']),
