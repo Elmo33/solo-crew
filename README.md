@@ -50,18 +50,36 @@ solo-crew fixes that with three ideas:
 
 ## Quick start
 
-Requires **Node.js 18.14+**.
+Requires **Node.js 18.14+** (the current LTS is best) and **Git**.
 
 ```bash
-git clone https://github.com/<you>/solo-crew.git
+git clone https://github.com/Elmo33/solo-crew.git
 cd solo-crew
 npm install
 npm start                   # → http://localhost:4747
 ```
 
 **Sign in to Claude** in one of two ways:
-- **Use your Claude plan:** install Claude Code (`npm i -g @anthropic-ai/claude-code`), run `claude` once and type `/login`. solo-crew uses the same login.
-- **Or use an API key:** `cp .env.example .env` and set `ANTHROPIC_API_KEY`.
+- **Use your Claude plan (Pro, Max…):** install Claude Code, run `claude` once and follow the browser login. solo-crew uses the same login.
+  - macOS / Linux: `curl -fsSL https://claude.ai/install.sh | bash`
+  - Windows PowerShell: `irm https://claude.ai/install.ps1 | iex`
+- **Or use an API key:** copy `.env.example` to `.env` and set `ANTHROPIC_API_KEY`.
+
+**Windows from scratch** (PowerShell):
+
+```powershell
+winget install -e --id OpenJS.NodeJS.LTS
+winget install -e --id Git.Git
+irm https://claude.ai/install.ps1 | iex
+# close PowerShell, open a new (normal) one, then:
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned   # lets npm run
+cd $HOME
+git clone https://github.com/Elmo33/solo-crew.git
+cd solo-crew
+npm install
+claude            # log in once, then type /exit
+npm start
+```
 
 Then:
 1. Click **🧭 Chief of Staff** and say *"let's set up the company brief"*.
