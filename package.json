@@ -10,7 +10,8 @@
     "start": "node app/server.js",
     "demo": "node app/server.js --demo",
     "test": "node --test test/*.test.js",
-    "licenses": "node scripts/license-check.js"
+    "licenses": "node scripts/license-check.js",
+    "law-pack": "node scripts/law-pack.js"
   },
   "engines": {
     "node": ">=18.14"

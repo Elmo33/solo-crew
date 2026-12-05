@@ -48,6 +48,7 @@ const PORT = Number(process.env.CREW_PORT || 4747);
 const HOST = process.env.CREW_HOST || '127.0.0.1';
 
 const brain = new Brain(HOME, path.join(ROOT, 'templates', 'company'));
+const lawPack = require('./agents').lawPackFor(brain);
 const seeded = brain.seed();
 const roles = {}; // the live team, filled by team.apply() below
 const config = new Config();
@@ -445,7 +446,14 @@ const server = http.createServer(async (req, res) => {
         newFacts: memory.factEntries().filter(f => f.date === todayIso).slice(-12).reverse(),
         decisions: brain.tail('decisions.md', 8).split('\n').filter(l => l.startsWith('- ')).reverse(),
         compliance: require('./agents').complianceStatus(brain),
+        lawPack: lawPackSummary(),
       });
+    }
+    if (p === '/api/lawpack' && req.method === 'GET') return send(res, 200, lawPack.status());
+    if (p === '/api/lawpack/update' && req.method === 'POST') {
+      const { only, all } = await readBody(req);
+      startLawPackUpdate({ only, all });
+      return send(res, 202, lawPackSummary());
     }
     if (p === '/api/alerts/read' && req.method === 'POST') {
       const { ids } = await readBody(req);
@@ -574,8 +582,30 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// Law pack: download on request, then keep it fresh (checks monthly, only
+// rewrites laws whose text changed). Off with CREW_AUTOMATIONS=0.
+function lawPackSummary() {
+  const s = lawPack.status();
+  return { installed: s.installed, count: s.count, total: s.total, oldest: s.oldest, stale: s.stale, running: s.running, progress: s.progress, failed: s.failed };
+}
+function startLawPackUpdate(opts = {}) {
+  if (lawPack.running) return;
+  lawPack.update({ ...opts, onProgress: pr => broadcast({ type: 'lawpack', progress: pr }) })
+    .then(pr => {
+      broadcast({ type: 'lawpack', done: true, progress: pr });
+      if (pr.changed.length) notify({ role: 'legal', title: `Law pack: ${pr.changed.length} law(s) changed`, message: `New text for ${pr.changed.join(', ')}. Ask Legal whether anything you do is affected.` });
+      if (pr.failed.length) console.log(`  law pack: ${pr.failed.length} could not be downloaded (${pr.failed.map(f => f.id).join(', ')})`);
+    })
+    .catch(e => console.log(`  law pack: ${e.message}`));
+}
+
 if (require.main === module) {
-  if (!/^(0|false|off|no)$/i.test(process.env.CREW_AUTOMATIONS || '')) automations.start();
+  if (!/^(0|false|off|no)$/i.test(process.env.CREW_AUTOMATIONS || '')) {
+    automations.start();
+    const check = () => { const s = lawPack.status(); if (s.installed && s.stale) startLawPackUpdate({}); };
+    setTimeout(check, 60_000).unref();
+    setInterval(check, 6 * 3600_000).unref();
+  }
   server.listen(PORT, HOST, () => {
     console.log(`\n  solo-crew  →  http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
     console.log(`  engine     ${ENGINE === 'agent' ? `Claude Agent SDK (auth: ${provider.auth})` : `${provider.name} (${provider.model})`}${provider.configured ? '' : `  ⚠ set ${provider.missing} in .env`}`);
@@ -585,4 +615,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, crew, brain, roles, config, approvals, memory, capture, usage, business, automations, notify, API_TOKEN };
+module.exports = { lawPack, server, crew, brain, roles, config, approvals, memory, capture, usage, business, automations, notify, API_TOKEN };

@@ -77,7 +77,7 @@ function short(s, n = 140) { s = String(s ?? ''); return s.length > n ? s.slice(
 function decide(tool, input = {}, ctx) {
   // solo-crew's own tools validate their inputs themselves.
   if (tool.startsWith('mcp__crew__')) {
-    if (ctx.consult && !['mcp__crew__read_brain_file', 'mcp__crew__search_brain'].includes(tool)) return { decision: 'deny', reason: 'consulted colleagues are read-only' };
+    if (ctx.consult && !['mcp__crew__read_brain_file', 'mcp__crew__search_brain', 'mcp__crew__search_law', 'mcp__crew__read_law'].includes(tool)) return { decision: 'deny', reason: 'consulted colleagues are read-only' };
     return { decision: 'allow' };
   }
   if (tool.startsWith('mcp__vercel_builtin__')) {

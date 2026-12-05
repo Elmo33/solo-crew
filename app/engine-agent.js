@@ -86,6 +86,8 @@ function labelFor(tool, input, cwd) {
     case 'TodoWrite': return null;
     default: {
       const m = tool.match(/^mcp__(.+?)__(.+)$/);
+      if (m && m[1] === 'crew' && m[2] === 'search_law') return `⚖️ Searched the law for "${String(input.query || '').slice(0, 60)}"${input.jurisdiction ? ` (${input.jurisdiction})` : ''}`;
+      if (m && m[1] === 'crew' && m[2] === 'read_law') return `⚖️ Read ${input.law} ${input.article}`;
       if (m && m[1] === 'crew') return null; // crew tools have their own events
       if (m) return `🔌 ${m[1] === 'vercel_builtin' ? 'vercel' : m[1]}: ${m[2].replace(/_/g, ' ')}`;
       return `🔧 ${tool}`;
@@ -150,7 +152,9 @@ class AgentCrew {
     };
     const read = tool('read_brain_file', 'Read any file in the company brain, e.g. roles/legal.md, facts.md or files/INDEX.md.', { path: z.string() }, wrap('read_brain_file'));
     const search = tool('search_brain', "Search everything the team knows: facts, decisions, company brief, every role's notes and inbox, conversation summaries and shared files. Use it before asking the founder.", { query: z.string() }, wrap('search_brain'));
-    if (consult) return createSdkMcpServer({ name: 'crew', version: '1.0.0', tools: [read, search] });
+    const searchLaw = tool('search_law', 'Search the official text of the laws in the law pack (EU, Spain, UK, US); returns matching articles with links and download dates. Spanish laws are in Spanish.', { query: z.string(), jurisdiction: z.enum(['eu', 'es', 'uk', 'us']).optional() }, wrap('search_law'));
+    const readLaw = tool('read_law', 'Read one article or section of a law in the law pack, e.g. law "gdpr", article "6"; law "lopdgdd", article "7".', { law: z.string(), article: z.string() }, wrap('read_law'));
+    if (consult) return createSdkMcpServer({ name: 'crew', version: '1.0.0', tools: [read, search, searchLaw, readLaw] });
     return createSdkMcpServer({ name: 'crew', version: '1.0.0', tools: [
       tool('ask_colleague', 'Ask another specialist for their expert opinion and get their answer back. Include the context they need; they can see the company brain and their own linked folders/integrations (read-only), not this conversation.', { role: z.string().describe('e.g. legal, finance, engineer'), question: z.string() }, wrap('ask_colleague')),
       tool('add_fact', 'Add a durable fact, decision or open question to the shared facts log that every role sees. Use it as soon as you learn something durable. One item per call, self-contained.', { kind: z.enum(['fact', 'decision', 'question']), text: z.string() }, wrap('add_fact')),
@@ -172,7 +176,7 @@ class AgentCrew {
       tool('log_decision', 'Append a decision that affects other roles to the shared decision log.', { decision: z.string() }, wrap('log_decision')),
       tool('update_company_brief', 'Replace company.md with updated full content when company-wide facts change.', { content: z.string() }, wrap('update_company_brief')),
       tool('complete_inbox_task', 'Mark a task in your inbox as done.', { match: z.string(), outcome: z.string() }, wrap('complete_inbox_task')),
-      read,
+      read, searchLaw, readLaw,
     ] });
   }
 

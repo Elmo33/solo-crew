@@ -171,6 +171,12 @@ function complianceContext(brain, roleId) {
   return `${out}\n</compliance kit>`;
 }
 
+const _packs = new WeakMap();
+function lawPackFor(brain) {
+  if (!_packs.has(brain)) { const { LawPack } = require('./lawpack'); _packs.set(brain, new LawPack({ brain })); }
+  return _packs.get(brain);
+}
+
 function brainContext(brain, roleId, roles) {
   const { sharedFiles } = require('./attachments');
   const notes = brain.read(`roles/${roleId}.md`).trim();
@@ -240,8 +246,18 @@ function toolDefs({ consult }) {
     description: 'Search everything the team knows: facts, decisions, company brief, every role\'s notes, conversation summaries and shared files.',
     parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
   };
-  if (consult) return [read, search];
-  return [
+  const searchLaw = {
+    name: 'search_law',
+    description: 'Search the official text of the laws in the law pack (EU, Spain, UK, US) and get the matching articles with links. Spanish laws are in Spanish.',
+    parameters: { type: 'object', properties: { query: { type: 'string' }, jurisdiction: { type: 'string', enum: ['eu', 'es', 'uk', 'us'] } }, required: ['query'] },
+  };
+  const readLaw = {
+    name: 'read_law',
+    description: 'Read one article or section of a law in the law pack, e.g. law "gdpr", article "6".',
+    parameters: { type: 'object', properties: { law: { type: 'string' }, article: { type: 'string' } }, required: ['law', 'article'] },
+  };
+  if (consult) return [read, search, searchLaw, readLaw];
+  return [searchLaw, readLaw, 
     {
       name: 'ask_colleague',
       description: 'Ask another specialist on the team for their expert opinion and get their answer back. Include the relevant context in the question; they can see the company brain but not this conversation.',
@@ -364,6 +380,8 @@ function handleBrainTool(name, input, { brain, memory, roles, roleId, record, no
       record({ type: 'memory', role: roleId, file: rel, summary: text });
       return 'Note added.';
     }
+    case 'search_law': return lawPackFor(brain).searchTool(input);
+    case 'read_law': return lawPackFor(brain).readTool(input);
     case 'search_brain': {
       const hits = memory.search(String(input.query || ''), { role: roleId, sharedFiles: sharedFiles(brain, Object.keys(roles)) });
       if (!hits.length) return 'No matches in the shared brain. If you need this, ask the founder (and save the answer with add_fact).';
@@ -584,4 +602,4 @@ class Crew {
   }
 }
 
-module.exports = { complianceStatus, COMPLIANCE_DOCS, loadRoles, normalizeRole, systemPrompt, brainContext, handleBrainTool, toolDefs, ROLE_META, APP_PROTOCOL, CONSULT_PROTOCOL, MEMORY_RULES, Crew };
+module.exports = { lawPackFor, complianceStatus, COMPLIANCE_DOCS, loadRoles, normalizeRole, systemPrompt, brainContext, handleBrainTool, toolDefs, ROLE_META, APP_PROTOCOL, CONSULT_PROTOCOL, MEMORY_RULES, Crew };

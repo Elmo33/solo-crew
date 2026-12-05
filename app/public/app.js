@@ -785,6 +785,14 @@ async function renderToday() {
     <div class="bars">${files.map(x => `<span class="${x.exists && !x.todo ? 'today' : ''}" style-h="${x.exists && !x.todo ? 100 : 25}" title="${esc(x.doc)}: ${x.todo ? `${x.todo} TODOs left` : 'filled in'}"></span>`).join('')}</div>
     <div class="muted small">${filled} of ${files.length} compliance files filled in, ${c.checked} of ${c.total} checklist items done. Ask Legal to "go through the compliance kit with me".</div>
     <div class="inline-form"><button class="ghost" data-open-brain-doc="compliance/policies.md">Policy versions</button><button class="ghost" data-open-brain-doc="compliance/due-diligence.md">Checklist</button></div>`);
+  const lp = d.lawPack || {};
+  const lawCard = card('⚖️ Law library', lp.installed ? `${lp.count}/${lp.total}` : null, lp.running
+    ? `<div class="muted small">Downloading from the official sources… ${lp.progress ? `${lp.progress.done} of ${lp.progress.total}` : ''}</div>`
+    : lp.installed
+      ? `<div class="muted small">Official texts of ${lp.count} laws (EU, Spain, UK, US), searchable by every specialist. Checked ${ago(lp.oldest)}; refreshed automatically every month.${lp.failed?.length ? ` ${lp.failed.length} couldn't be downloaded last time.` : ''}</div>
+         <div class="inline-form"><button class="ghost" data-lawpack-update>Check for changes now</button><button class="ghost" data-open-brain-doc="legal/laws/INDEX.md">What's included</button></div>`
+      : `<div class="muted small">Download the official text of ${lp.total || 30}+ laws (GDPR, cookies, AI Act, Spanish data protection, LSSI, workers' statute, UK GDPR, FTC rules, CCPA…) so Legal answers from the law itself, offline, article by article. Free to reuse; takes a minute or two.</div>
+         <div class="inline-form"><button class="primary" data-lawpack-update>Download law library</button><button class="ghost" data-open-brain-doc="legal/library.md">Sources</button></div>`);
   const learnedCard = card('🧠 Learned today', d.newFacts.length, list(d.newFacts.map(f =>
     `<li><span class="grow small">${roleChip(f.role)} ${esc(f.text)}</span></li>`), 'Nothing new yet today.'));
   $('#todayBody').innerHTML = `
@@ -795,7 +803,7 @@ async function renderToday() {
     ${metricsHtml}
     <div class="inline-form" id="addMetricForm"><input name="name" placeholder="Metric, e.g. Signups" aria-label="Metric name"><input name="value" placeholder="Value" inputmode="decimal" aria-label="Value" size="8"><input name="unit" placeholder="Unit (optional)" size="8" aria-label="Unit"><button class="ghost" data-add-metric>Record</button></div>
     <h2>Team</h2>
-    <div class="dash-grid">${spendCard}${autoCard}${runsCard}${learnedCard}${complianceCard}</div>`;
+    <div class="dash-grid">${spendCard}${autoCard}${runsCard}${learnedCard}${complianceCard}${lawCard}</div>`;
   // bar heights via CSSOM (no inline style attributes under the page's CSP)
   document.querySelectorAll('.bars span[style-h]').forEach(s => { s.style.height = `${Math.max(2, s.getAttribute('style-h'))}%`; });
   document.querySelector('[data-notify-perm]')?.style.setProperty('margin-left', 'auto');
@@ -815,6 +823,11 @@ $('#todayBody').addEventListener('click', async e => {
   if (t.dataset.openThread) { const [role, thread] = t.dataset.openThread.split('|'); await loadThreads(role); return openChat(role, thread); }
   if (t.matches('[data-notify-perm]')) { await Notification.requestPermission(); return renderToday(); }
   if (t.matches('[data-open-settings]')) return toggleSettings();
+  if (t.matches('[data-lawpack-update]')) {
+    try { await api('/api/lawpack/update', { method: 'POST', body: JSON.stringify({}) }); toast('Downloading the law library in the background'); renderToday(); }
+    catch (err) { toast(err.message, true); }
+    return;
+  }
   if (t.matches('[data-add-metric]')) {
     const f = $('#addMetricForm');
     const body = { name: f.querySelector('[name=name]').value, value: f.querySelector('[name=value]').value, unit: f.querySelector('[name=unit]').value };
@@ -1153,8 +1166,11 @@ function handleLiveEvent(ev) {
     toast(`${ev.status === 'ok' ? '✓' : '✗'} ${ev.name} finished`, ev.status !== 'ok');
     if (state.threads[ev.role]) loadThreads(ev.role).then(renderRoles);
     if (!$('#autoView').hidden) openAutomations();
+  } else if (ev.type === 'lawpack' && ev.done) {
+    const p = ev.progress || {};
+    toast(`⚖️ Law library: ${p.total - (p.failed?.length || 0)} of ${p.total} laws ready${p.failed?.length ? `, ${p.failed.length} failed` : ''}`, Boolean(p.failed?.length));
   }
-  if (!$('#todayView').hidden && ['alert', 'automation_done', 'approval_request', 'approval_done'].includes(ev.type)) renderToday();
+  if (!$('#todayView').hidden && (['alert', 'automation_done', 'approval_request', 'approval_done'].includes(ev.type) || (ev.type === 'lawpack' && (ev.done || ev.progress?.done % 5 === 0)))) renderToday();
   else if (['alert', 'approval_request', 'approval_done'].includes(ev.type)) api('/api/today').then(updateTodayBadge).catch(() => {});
 }
 

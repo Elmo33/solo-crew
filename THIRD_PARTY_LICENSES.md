@@ -110,3 +110,17 @@
 | wrappy | 1.0.2 | ISC |  |
 | zod | 4.6.7 | MIT |  |
 | zod-to-json-schema | 3.25.2 | ISC |  |
+
+## Law pack content (downloaded at runtime, not distributed with solo-crew)
+
+`npm run law-pack` and the "Download law library" button fetch official legal texts into the user's own brain folder. solo-crew does not ship these texts. Each downloaded file carries its source, version, download date and the publisher's attribution line.
+
+| Source | Reuse terms |
+|---|---|
+| EUR-Lex (EU law) | Free reuse, including commercial, with attribution: Commission Decision 2011/833/EU. Only the Official Journal is authentic. |
+| BOE (Spanish law) | Legal and regulatory texts are excluded from copyright (Ley de Propiedad Intelectual, art. 13). BOE reuse conditions: cite the source and the date of last update. |
+| legislation.gov.uk (UK law) | Open Government Licence v3.0, with the attribution line. |
+| eCFR (US federal regulations) | U.S. Government works, public domain (17 U.S.C. 105). |
+| California leginfo (CCPA) | State law text, not copyrightable (government edicts doctrine, Georgia v. Public.Resource.Org, 2020). |
+
+Only official texts are downloaded: no commercial annotations or commentary.

@@ -4,6 +4,7 @@ All notable changes. Versions follow [semantic versioning](https://semver.org/).
 
 
 ## Unreleased
+- Law library: the official text of 30+ laws (EU, Spain, UK, US) downloaded from EUR-Lex, BOE, legislation.gov.uk, eCFR and California leginfo into the brain, one heading per article. New `search_law` and `read_law` tools for every specialist, a Today card, `npm run law-pack`, and a monthly refresh that only rewrites laws whose text changed.
 - Legal works from the actual law: a `legal/library.md` of official sources (EUR-Lex, BOE, legislation.gov.uk, eCFR and more) that open without approval, precise citations, and no more boilerplate "consult a lawyer".
 
 ## 0.4.0 (2026-12-05)

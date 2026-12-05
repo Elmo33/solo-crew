@@ -2,6 +2,7 @@
 
 > The Legal specialist works from the actual text of the law, not from memory. These are the official sources it reads.
 > Opening these sites needs no approval. Edit the jurisdictions to match where you and your users are.
+> **Law pack:** the Download law library button on Today (or `npm run law-pack`) saves the official text of 30+ of these laws into `legal/laws/`, one heading per article, refreshed monthly. Every specialist can search it.
 > You can also drop PDFs (contracts, a law book, court rulings, regulator guidance) into the Legal chat: they're stored and searchable.
 
 ## Where we operate
