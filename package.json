@@ -1,0 +1,13 @@
+{
+  "name": "solo-crew",
+  "version": "0.1.0",
+  "description": "A full company's worth of AI specialists for one person: click a specialist, talk, and let them consult each other.",
+  "license": "MIT",
+  "bin": { "solo-crew": "app/server.js" },
+  "scripts": {
+    "start": "node app/server.js",
+    "demo": "node app/server.js --demo",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": { "node": ">=18" }
+}
