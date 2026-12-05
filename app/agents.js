@@ -174,6 +174,58 @@ function toolDefs({ consult }) {
   ];
 }
 
+// Brain tools shared by both engines. Returns a string result, or null if
+// `name` isn't a brain tool.
+function handleBrainTool(name, input, { brain, roles, roleId, record }) {
+  const today = new Date().toISOString().slice(0, 10);
+  switch (name) {
+      case 'handoff': {
+        const to = normalizeRole(roles, input.role);
+        if (!to) return `No role called "${input.role}".`;
+        const task = String(input.task || '').replace(/\s+/g, ' ').trim();
+        brain.append(`inbox/${to}.md`, `- [ ] ${today} from ${roleId}: ${task}`);
+        record({ type: 'handoff', from: roleId, to, task });
+        return `Added to ${roles[to].title}'s inbox.`;
+      }
+      case 'save_my_notes': {
+        const content = String(input.content || '');
+        if (content.trim().length < 10) return 'Refused: notes would be (almost) empty. Send the full file content.';
+        brain.write(`roles/${roleId}.md`, content.endsWith('\n') ? content : content + '\n');
+        record({ type: 'memory', role: roleId, file: `roles/${roleId}.md`, summary: 'Updated notes' });
+        return 'Notes saved.';
+      }
+      case 'log_decision': {
+        const d = String(input.decision || '').replace(/\s+/g, ' ').trim();
+        if (!d) return 'Empty decision; nothing logged.';
+        brain.append('decisions.md', `- ${today} [${roleId}] ${d}`);
+        record({ type: 'memory', role: roleId, file: 'decisions.md', summary: d });
+        return 'Decision logged.';
+      }
+      case 'update_company_brief': {
+        const content = String(input.content || '');
+        if (content.trim().length < 50) return 'Refused: brief would be (almost) empty. Send the full file content.';
+        brain.write('company.md', content.endsWith('\n') ? content : content + '\n');
+        record({ type: 'memory', role: roleId, file: 'company.md', summary: 'Updated company brief' });
+        return 'Company brief updated.';
+      }
+      case 'complete_inbox_task': {
+        const file = `inbox/${roleId}.md`;
+        const lines = brain.read(file).split('\n');
+        const needle = String(input.match || '').toLowerCase();
+        const i = lines.findIndex(l => /^\s*- \[ \]/.test(l) && needle && l.toLowerCase().includes(needle));
+        if (i < 0) return 'No open task matched.';
+        lines[i] = lines[i].replace('- [ ]', '- [x]') + ` → ${String(input.outcome || 'done').trim()}`;
+        brain.write(file, lines.join('\n'));
+        record({ type: 'memory', role: roleId, file, summary: 'Completed inbox task' });
+        return 'Task marked done.';
+      }
+      case 'read_brain_file':
+        return brain.read(input.path, '(file does not exist)') || '(empty file)';
+      default:
+        return null;
+  }
+}
+
 // ------------------------------------------------------------------ crew
 class Crew {
   constructor({ roles, brain, provider, maxSteps = 8, historyLimit = 30 }) {
@@ -280,52 +332,12 @@ class Crew {
         ]);
         return `${this.roles[to].title} says:\n\n${answer}`;
       }
-      case 'handoff': {
-        const to = normalizeRole(this.roles, input.role);
-        if (!to) return `No role called "${input.role}".`;
-        const task = String(input.task || '').replace(/\s+/g, ' ').trim();
-        b.append(`inbox/${to}.md`, `- [ ] ${today} from ${roleId}: ${task}`);
-        record({ type: 'handoff', from: roleId, to, task });
-        return `Added to ${this.roles[to].title}'s inbox.`;
+      default: {
+        const out = handleBrainTool(call.name, input, { brain: b, roles: this.roles, roleId, record });
+        return out ?? `Unknown tool ${call.name}`;
       }
-      case 'save_my_notes': {
-        const content = String(input.content || '');
-        if (content.trim().length < 10) return 'Refused: notes would be (almost) empty. Send the full file content.';
-        b.write(`roles/${roleId}.md`, content.endsWith('\n') ? content : content + '\n');
-        record({ type: 'memory', role: roleId, file: `roles/${roleId}.md`, summary: 'Updated notes' });
-        return 'Notes saved.';
-      }
-      case 'log_decision': {
-        const d = String(input.decision || '').replace(/\s+/g, ' ').trim();
-        if (!d) return 'Empty decision; nothing logged.';
-        b.append('decisions.md', `- ${today} [${roleId}] ${d}`);
-        record({ type: 'memory', role: roleId, file: 'decisions.md', summary: d });
-        return 'Decision logged.';
-      }
-      case 'update_company_brief': {
-        const content = String(input.content || '');
-        if (content.trim().length < 50) return 'Refused: brief would be (almost) empty. Send the full file content.';
-        b.write('company.md', content.endsWith('\n') ? content : content + '\n');
-        record({ type: 'memory', role: roleId, file: 'company.md', summary: 'Updated company brief' });
-        return 'Company brief updated.';
-      }
-      case 'complete_inbox_task': {
-        const file = `inbox/${roleId}.md`;
-        const lines = b.read(file).split('\n');
-        const needle = String(input.match || '').toLowerCase();
-        const i = lines.findIndex(l => /^\s*- \[ \]/.test(l) && needle && l.toLowerCase().includes(needle));
-        if (i < 0) return 'No open task matched.';
-        lines[i] = lines[i].replace('- [ ]', '- [x]') + ` → ${String(input.outcome || 'done').trim()}`;
-        b.write(file, lines.join('\n'));
-        record({ type: 'memory', role: roleId, file, summary: 'Completed inbox task' });
-        return 'Task marked done.';
-      }
-      case 'read_brain_file':
-        return b.read(input.path, '(file does not exist)') || '(empty file)';
-      default:
-        return `Unknown tool ${call.name}`;
     }
   }
 }
 
-module.exports = { loadRoles, normalizeRole, systemPrompt, Crew };
+module.exports = { loadRoles, normalizeRole, systemPrompt, brainContext, handleBrainTool, toolDefs, ROLE_META, APP_PROTOCOL, CONSULT_PROTOCOL, Crew };

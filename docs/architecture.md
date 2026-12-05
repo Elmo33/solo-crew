@@ -12,12 +12,26 @@
                   Anthropic / OpenAI-compatible / mock      ~/.solo-crew/*.md
 ```
 
+## Two engines
+
+| Engine | When | Can do |
+|---|---|---|
+| **agent** (`app/engine-agent.js`) | default with Claude | Runs each specialist on the Claude Agent SDK: linked folders, commands, MCP integrations, web, sessions that resume |
+| **api** (`app/agents.js` `Crew`) | `CREW_PROVIDER=openai` / demo | Plain chat with tool calling: brain, consults, handoffs only |
+
+In the agent engine every tool call goes through `app/gate.js` from a PreToolUse hook, and approvals stream to the browser as `approval_request` events (`app/approvals.js`). Credentials live in `app/config.js`'s private file. See [SECURITY.md](../SECURITY.md).
+
 ## Pieces
 
 | File | Responsibility |
 |---|---|
 | `agents/<role>.md` | Role prompts. Shared by the web app and the Claude Code installer. |
-| `app/agents.js` | Builds system prompts (role + team rules + brain), defines the tools, runs the agent loop and consults. |
+| `app/engine-agent.js` | Agent SDK engine: per-role tools, MCP connections, consults, session resume. |
+| `app/gate.js` | Security policy: allow / deny / ask for every tool call. |
+| `app/config.js` | Private config (0600): integration keys, per-role folder and command access, standing approvals. |
+| `app/approvals.js` | Pending approval requests answered from the UI. |
+| `app/vercel-tools.js` | Read-only Vercel tools over the REST API. |
+| `app/agents.js` | Role loading, prompts, brain tools, plain chat engine. |
 | `app/providers.js` | Small adapters with one interface: `start`, `call`, `addToolResults`. Adding a provider is about 50 lines. |
 | `app/brain.js` | Reads and writes the brain folder. Path-traversal safe, atomic writes, seeds templates without overwriting. |
 | `app/server.js` | Static files, JSON API, server-sent events for progress. Binds to localhost. |

@@ -23,8 +23,10 @@ const HINTS = {
   'finance': ['Model a $5/month plan: when do we break even?', 'List our monthly costs'],
 };
 
+const TOKEN = document.querySelector('meta[name="crew-token"]').content;
+const HEADERS = { 'content-type': 'application/json', 'x-crew-token': TOKEN };
 async function api(path, opts = {}) {
-  const res = await fetch(path, { headers: { 'content-type': 'application/json' }, ...opts });
+  const res = await fetch(path, { headers: HEADERS, ...opts });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
@@ -112,10 +114,31 @@ $('#hints').addEventListener('click', e => {
   autosize(); input.focus();
 });
 
+function activityHtml(acts, final) {
+  if (!acts.length) return '';
+  const blocked = acts.filter(a => a.type === 'blocked' || (a.type === 'approval' && a.decision === 'deny')).length;
+  const items = acts.map(a => {
+    const via = a.via ? ` <span class="muted">(${esc(state.byId[a.via]?.title || a.via)})</span>` : '';
+    if (a.type === 'blocked') return `<li class="blocked">⛔ ${esc(a.label)}${via} <span class="muted">— ${esc(a.reason)}</span></li>`;
+    if (a.type === 'approval') return `<li class="${a.decision === 'deny' ? 'blocked' : ''}">${a.decision === 'deny' ? '🙅 Declined' : '✅ Approved'}: ${esc(a.summary || a.label)}</li>`;
+    return `<li>${mdInline(a.label)}${via}</li>`;
+  }).join('');
+  const last = acts[acts.length - 1];
+  const head = final ? `🛠 ${acts.length} action${acts.length > 1 ? 's' : ''}${blocked ? ` · ${blocked} blocked` : ''}` : `<span class="spinner"></span> ${mdInline(last.label || last.summary || 'working')}`;
+  return `<details class="activity"${final ? '' : ' open'}><summary>${head}</summary><ul>${items}</ul></details>`;
+}
+const mdInline = s => md(String(s || '')).replace(/^<p>|<\/p>$/g, '');
+
 function eventsHtml(events = [], final = false) {
   const consults = {};
   const parts = [];
+  const acts = events.filter(e => ['tool', 'blocked', 'approval'].includes(e.type));
+  if (acts.length) parts.push(activityHtml(acts, final));
   for (const ev of events) {
+    if (ev.type === 'integration_error') {
+      parts.push(`<div class="chip warn">⚠️ Couldn't connect to <b>${esc(ev.server)}</b> (${esc(ev.status)}). Check it under Integrations.</div>`);
+      continue;
+    }
     if (ev.type === 'consult_start') {
       consults[ev.id] = parts.length;
       parts.push(consultHtml(ev, !final, final));
@@ -219,7 +242,7 @@ async function send(text) {
   pending[roleId].abort = () => ac.abort();
   try {
     const res = await fetch(`/api/chat/${roleId}`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }), signal: ac.signal,
+      method: 'POST', headers: HEADERS, body: JSON.stringify({ text }), signal: ac.signal,
     });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
     const reader = res.body.getReader();
@@ -238,6 +261,8 @@ async function send(text) {
         if (ev.type === 'done') finalMsg = { role: 'assistant', text: ev.text, events: ev.events };
         else if (ev.type === 'error') throw new Error(ev.error);
         else if (ev.type === 'thinking') { pending[roleId].thinking = ev.text; refreshPending(roleId); }
+        else if (ev.type === 'approval_request') showApproval(ev);
+        else if (ev.type === 'approval_done') closeApproval(ev.id);
         else { pending[roleId].events.push(ev); refreshPending(roleId); }
       }
     }
@@ -326,7 +351,9 @@ $('#newChatBtn').addEventListener('click', async () => {
 function showView(v) {
   $('#chatView').hidden = v !== 'chat';
   $('#brainView').hidden = v !== 'brain';
+  $('#integrationsView').hidden = v !== 'integrations';
   $('#brainBtn').classList.toggle('active', v === 'brain');
+  $('#integrationsBtn').classList.toggle('active', v === 'integrations');
 }
 
 async function confirmLeaveBrain() {
@@ -378,13 +405,15 @@ $('#brainEditor').addEventListener('keydown', e => {
 window.addEventListener('beforeunload', e => { if (state.brainDirty || state.sending.size) { e.preventDefault(); e.returnValue = ''; } });
 
 // mobile nav
-for (const id of ['#menuBtn', '#menuBtn2']) $(id).addEventListener('click', e => { e.stopPropagation(); document.body.classList.toggle('nav-open'); });
+for (const id of ['#menuBtn', '#menuBtn2', '#menuBtn3']) $(id).addEventListener('click', e => { e.stopPropagation(); document.body.classList.toggle('nav-open'); });
 $('#main').addEventListener('click', () => document.body.classList.remove('nav-open'));
 
 // ------------------------------------------------------------- config
 async function loadConfig() {
   const c = state.config = await api('/api/config');
-  $('#providerInfo').innerHTML = `${esc(c.provider)} · <code>${esc(c.model)}</code>`;
+  $('#providerInfo').innerHTML = c.engine === 'agent'
+    ? `Claude Agent SDK · <span title="${esc(c.auth)}">${esc(c.auth?.startsWith('API') ? 'API key' : 'Claude login')}</span>`
+    : `${esc(c.provider)} · <code>${esc(c.model)}</code>`;
   const banner = $('#banner');
   if (!c.configured) {
     banner.hidden = false;
@@ -398,11 +427,209 @@ async function loadConfig() {
   updateComposer();
 }
 
+// ----------------------------------------------------------- approvals
+const approvalQueue = [];
+function showApproval(ev) {
+  if (approvalQueue.some(a => a.id === ev.id)) return;
+  approvalQueue.push(ev);
+  renderApproval();
+}
+function closeApproval(id) {
+  const i = approvalQueue.findIndex(a => a.id === id);
+  if (i >= 0) approvalQueue.splice(i, 1);
+  renderApproval();
+}
+const RISK = { write: ['✏️', 'Wants to make a change'], command: ['⌨️', 'Wants to run a command'], danger: ['⚠️', 'Wants to run a sensitive command'], web: ['🌐', 'Wants to open a website'] };
+function renderApproval() {
+  const modal = $('#approvalModal');
+  const a = approvalQueue[0];
+  if (!a) { modal.hidden = true; modal.innerHTML = ''; return; }
+  const r = state.byId[a.role] || { icon: '🤖', title: a.role };
+  const [icon, verb] = RISK[a.risk] || ['❓', 'Needs your approval'];
+  modal.innerHTML = `<div class="modal-card risk-${esc(a.risk)}">
+    <div class="modal-head"><span class="role-icon">${r.icon}</span><div><div class="muted small">${esc(r.title)} · ${icon} ${esc(verb)}</div>
+      <h2 id="approvalTitle">${esc(a.summary || a.tool)}</h2></div>
+      ${approvalQueue.length > 1 ? `<span class="badge">${approvalQueue.length}</span>` : ''}</div>
+    ${a.warning ? `<p class="warn-text">⚠️ ${esc(a.warning)}</p>` : ''}
+    ${a.detail ? `<pre class="detail">${esc(a.detail)}</pre>` : ''}
+    <p class="muted small">Tool: <code>${esc(a.tool)}</code>. Only approve what you expected this specialist to do.</p>
+    <div class="modal-actions">
+      <button class="ghost" data-decide="deny">Deny</button>
+      ${a.grantKey ? `<button class="ghost" data-decide="always" title="${esc(a.grantLabel)}">${esc(a.grantLabel)}</button>` : ''}
+      <button class="primary" data-decide="allow">Allow once</button>
+    </div></div>`;
+  modal.hidden = false;
+  modal.querySelector('[data-decide="deny"]').focus();
+}
+$('#approvalModal').addEventListener('click', async e => {
+  const b = e.target.closest('[data-decide]');
+  if (!b) return;
+  const a = approvalQueue[0];
+  b.disabled = true;
+  try { await api(`/api/approvals/${a.id}`, { method: 'POST', body: JSON.stringify({ decision: b.dataset.decide }) }); } catch { /* already answered */ }
+  closeApproval(a.id);
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#approvalModal').hidden) $('#approvalModal [data-decide="deny"]')?.click(); });
+async function loadPendingApprovals() { for (const a of await api('/api/approvals')) showApproval(a); }
+
+// -------------------------------------------------------- integrations
+const integ = { data: null, adding: null };
+async function openIntegrations() {
+  if (!(await confirmLeaveBrain())) return;
+  state.brainDirty = false;
+  showView('integrations');
+  document.body.classList.remove('nav-open');
+  integ.data = await api('/api/integrations');
+  renderIntegrations();
+}
+function roleChecks(name, selected) {
+  return `<div class="role-checks">${state.roles.map(r => `<label><input type="checkbox" name="${name}" value="${r.id}"${selected.includes(r.id) ? ' checked' : ''}> ${r.icon} ${esc(r.title)}</label>`).join('')}</div>`;
+}
+function renderIntegrations() {
+  const d = integ.data;
+  const body = $('#integrationsBody');
+  if (d.engine !== 'agent') {
+    body.innerHTML = `<div class="card"><p>Integrations, linked folders and commands need the <b>Claude engine</b>. You're on <code>${esc(state.config.provider)}</code>. Remove <code>CREW_PROVIDER</code>/<code>CREW_ENGINE</code> from <code>.env</code> (or set <code>CREW_ENGINE=agent</code>) and restart.</p></div>`;
+    return;
+  }
+  const conns = d.integrations.map(it => `
+    <div class="card conn" data-id="${esc(it.id)}">
+      <div class="conn-head"><span class="conn-icon">${it.icon}</span><div><b>${esc(it.name)}</b> <span class="muted small">${esc(it.label)} · ${it.readonly ? '🔒 read-only' : 'read + write (writes need approval)'} · key ${esc(it.secretHint || 'none')}</span>
+        <div class="small">${it.roles.length ? it.roles.map(r => `<span class="mini-chip">${state.byId[r]?.icon || ''} ${esc(state.byId[r]?.title || r)}</span>`).join(' ') : '<span class="muted">No specialist can use this yet</span>'}</div></div>
+        <div class="conn-actions"><button class="ghost" data-act="test">Test</button><button class="ghost" data-act="edit">Edit</button><button class="ghost danger" data-act="remove">Remove</button></div></div>
+      <div class="test-result small"></div>
+    </div>`).join('') || '<p class="muted">No connections yet.</p>';
+
+  const form = integ.adding ? integrationForm(integ.adding) : `
+    <div class="add-row">${Object.entries(d.types).map(([k, t]) => `<button class="ghost" data-add="${k}">${t.icon} Add ${esc(t.label)}</button>`).join('')}</div>`;
+
+  const access = state.roles.map(r => {
+    const a = d.access[r.id] || { folders: [], commands: false };
+    const g = d.grants[r.id] || {};
+    const grants = [...(g.tools || []).map(v => ['tools', v]), ...(g.domains || []).map(v => ['domains', v])];
+    const ints = d.integrations.filter(it => it.roles.includes(r.id));
+    return `<div class="card access" data-role="${r.id}">
+      <div class="conn-head"><span class="conn-icon">${r.icon}</span><div><b>${esc(r.title)}</b>
+        <div class="small muted">${ints.length ? 'Integrations: ' + ints.map(i => `${i.icon} ${esc(i.name)}${i.readonly ? ' (read-only)' : ''}`).join(', ') : 'No integrations'}</div></div></div>
+      <div class="folders">${a.folders.map((f, i) => `<div class="folder-row"><code>${esc(f.path)}</code>
+          <label class="small"><input type="checkbox" data-write="${i}"${f.write ? ' checked' : ''}> can edit (with approval)</label>
+          <button class="link" data-unlink="${i}">remove</button></div>`).join('') || '<div class="muted small">No folders linked</div>'}
+        <div class="folder-add"><input type="text" placeholder="/absolute/path/to/your/project" data-newfolder><button class="ghost" data-link>Link folder</button></div>
+      </div>
+      <label class="small"><input type="checkbox" data-commands${a.commands ? ' checked' : ''}> Can run shell commands (you approve each one)</label>
+      ${grants.length ? `<div class="grants small"><span class="muted">Always allowed:</span> ${grants.map(([k, v]) => `<span class="mini-chip">${esc(v.replace(/^edit:/, 'edit files in ').replace(/^mcp__([^_]+)__/, '$1 → '))} <button class="link" data-revoke="${esc(k)}|${esc(v)}">✕</button></span>`).join(' ')}</div>` : ''}
+      <div class="access-status small muted"></div>
+    </div>`;
+  }).join('');
+
+  body.innerHTML = `
+    <h2>Connections</h2>
+    <p class="muted small">Keys are stored only on this computer in <code>${esc(state.config.configDir)}</code> (owner-only file permissions). They're never shown again, never put in the company brain and never given to the AI. They're only used to connect.</p>
+    ${conns}${form}
+    <h2>What each specialist can access</h2>
+    <p class="muted small">Specialists can read linked folders. Editing files, running commands, changing things in integrations and opening new websites always ask you first, unless you choose "always". <code>.env</code>, keys and credential files are always blocked.</p>
+    ${access}`;
+}
+function integrationForm({ type, existing }) {
+  const t = integ.data.types[type];
+  const e = existing || {};
+  return `<form class="card integ-form" data-type="${type}">
+    <h3>${t.icon} ${existing ? 'Edit' : 'Add'} ${esc(t.label)}</h3>
+    <p class="muted small">${esc(t.help)}</p>
+    <label>Name<input name="name" value="${esc(e.name || t.label)}" maxlength="60"></label>
+    ${(t.fields || []).map(f => `<label>${esc(f.label)}<input name="${f.key}" value="${esc(e[f.key] || '')}"></label>`).join('')}
+    <label>${esc(t.secretLabel)}<input name="secret" type="password" autocomplete="off" placeholder="${existing ? 'leave empty to keep the current one' : ''}"></label>
+    ${t.supportsReadonly ? `<label class="inline"><input type="checkbox" name="readonly"${e.readonly !== false ? ' checked' : ''}> Read-only (recommended: agents can look but never change anything)</label>` : ''}
+    <div><div class="small muted">Which specialists may use it?</div>${roleChecks('roles', e.roles || [])}</div>
+    <div class="form-actions"><button type="button" class="ghost" data-cancel>Cancel</button><button class="primary">Save</button></div>
+    <div class="form-error small"></div>
+  </form>`;
+}
+$('#integrationsBody').addEventListener('click', async e => {
+  const t = e.target;
+  if (t.dataset.add) { integ.adding = { type: t.dataset.add }; renderIntegrations(); $('.integ-form input[name=name]')?.focus(); return; }
+  if (t.matches('[data-cancel]')) { integ.adding = null; renderIntegrations(); return; }
+  const conn = t.closest('.conn');
+  if (conn && t.dataset.act) {
+    const id = conn.dataset.id;
+    if (t.dataset.act === 'remove') {
+      if (!confirm('Remove this connection? Its key is deleted from this computer.')) return;
+      await api(`/api/integrations/${id}`, { method: 'DELETE' });
+      integ.data = await api('/api/integrations'); renderIntegrations();
+    } else if (t.dataset.act === 'edit') {
+      const existing = integ.data.integrations.find(i => i.id === id);
+      integ.adding = { type: existing.type, existing };
+      renderIntegrations();
+    } else if (t.dataset.act === 'test') {
+      const out = conn.querySelector('.test-result');
+      out.textContent = 'Testing…';
+      const r = await api(`/api/integrations/${id}/test`, { method: 'POST' });
+      out.textContent = (r.ok ? '✅ ' : '❌ ') + r.message;
+    }
+    return;
+  }
+  const card = t.closest('.access');
+  if (!card) return;
+  const role = card.dataset.role;
+  const a = structuredClone(integ.data.access[role]);
+  if (t.matches('[data-link]')) {
+    const v = card.querySelector('[data-newfolder]').value.trim();
+    if (!v) return;
+    a.folders.push({ path: v, write: false });
+  } else if (t.dataset.unlink !== undefined) {
+    a.folders.splice(Number(t.dataset.unlink), 1);
+  } else if (t.dataset.revoke) {
+    const [kind, ...v] = t.dataset.revoke.split('|');
+    await api(`/api/grants/${role}`, { method: 'DELETE', body: JSON.stringify({ kind, value: v.join('|') }) });
+    integ.data = await api('/api/integrations'); renderIntegrations();
+    return;
+  } else return;
+  await saveAccess(role, a, card);
+});
+$('#integrationsBody').addEventListener('change', async e => {
+  const card = e.target.closest('.access');
+  if (!card) return;
+  const role = card.dataset.role;
+  const a = structuredClone(integ.data.access[role]);
+  if (e.target.dataset.write !== undefined) a.folders[Number(e.target.dataset.write)].write = e.target.checked;
+  else if (e.target.matches('[data-commands]')) a.commands = e.target.checked;
+  else return;
+  await saveAccess(role, a, card);
+});
+$('#integrationsBody').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-newfolder]')) { e.preventDefault(); e.target.nextElementSibling.click(); } });
+async function saveAccess(role, a, card) {
+  try {
+    integ.data.access[role] = await api(`/api/access/${role}`, { method: 'PUT', body: JSON.stringify(a) });
+    renderIntegrations();
+  } catch (err) {
+    card.querySelector('.access-status').textContent = '❌ ' + err.message;
+  }
+}
+$('#integrationsBody').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.target;
+  const fd = new FormData(f);
+  const body = {
+    type: f.dataset.type, id: integ.adding?.existing?.id, name: fd.get('name'), secret: fd.get('secret') || '',
+    readonly: fd.get('readonly') === 'on', roles: fd.getAll('roles'),
+    ...Object.fromEntries((integ.data.types[f.dataset.type].fields || []).map(x => [x.key, fd.get(x.key)])),
+  };
+  try {
+    await api('/api/integrations', { method: 'POST', body: JSON.stringify(body) });
+    integ.adding = null;
+    integ.data = await api('/api/integrations');
+    renderIntegrations();
+  } catch (err) { f.querySelector('.form-error').textContent = '❌ ' + err.message; }
+});
+$('#integrationsBtn').addEventListener('click', openIntegrations);
+$('#backBtn2').addEventListener('click', () => selectRole(state.current));
+
 (async function init() {
   await loadConfig();
   await refreshRoles();
+  loadPendingApprovals().catch(() => {});
   const saved = localStorage.getItem('crew.role');
   selectRole(state.byId[saved] ? saved : 'chief-of-staff');
 })().catch(e => {
-  document.body.innerHTML = `<p style="padding:2rem">Could not start: ${esc(e.message)}</p>`;
+  document.body.innerHTML = `<p class="fatal">Could not start: ${esc(e.message)}</p>`;
 });

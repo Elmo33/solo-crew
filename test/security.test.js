@@ -1,0 +1,143 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { decide, isSecretPath } = require('../app/gate');
+const { Config, validateFolder } = require('../app/config');
+
+const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'crew-sec-')));
+
+function ctx(over = {}) {
+  const root = tmp();
+  const repo = path.join(root, 'repo'); fs.mkdirSync(repo);
+  const ro = path.join(root, 'docs'); fs.mkdirSync(ro);
+  const brain = path.join(root, 'brain'); fs.mkdirSync(brain);
+  const ws = path.join(brain, 'files', 'engineer'); fs.mkdirSync(ws, { recursive: true });
+  const cfg = path.join(root, 'cfg'); fs.mkdirSync(cfg);
+  return {
+    role: 'engineer', consult: false, cwd: repo, workspace: ws, brainRoot: brain, configDir: cfg,
+    folders: [{ path: repo, write: true }, { path: ro, write: false }],
+    commands: true, integrations: { github: { readonly: false, label: 'GitHub' }, neon: { readonly: true, label: 'Neon' } },
+    grants: { tools: [], domains: [] }, root, repo, ro, ...over,
+  };
+}
+
+test('secret files are recognised', () => {
+  for (const p of ['/x/.env', '/x/.env.local', '/x/app/.env.production', '/h/.ssh/id_rsa', '/x/key.pem', '/x/.npmrc', '/h/.aws/credentials', '/x/secrets.json', '/h/.claude/.credentials.json', '/h/.claude.json'])
+    assert.ok(isSecretPath(p), p);
+  for (const p of ['/x/src/env.ts', '/x/README.md', '/x/environment.md', '/x/keyboard.js', '/x/.envoy/config.md'])
+    assert.ok(!isSecretPath(p), p);
+});
+
+test('reads: inside linked folders and brain allowed, outside denied', () => {
+  const c = ctx();
+  assert.strictEqual(decide('Read', { file_path: path.join(c.repo, 'src/a.ts') }, c).decision, 'allow');
+  assert.strictEqual(decide('Read', { file_path: 'src/relative.ts' }, c).decision, 'allow');
+  assert.strictEqual(decide('Read', { file_path: path.join(c.ro, 'a.md') }, c).decision, 'allow');
+  assert.strictEqual(decide('Read', { file_path: path.join(c.brainRoot, 'company.md') }, c).decision, 'allow');
+  assert.strictEqual(decide('Grep', { pattern: 'x' }, c).decision, 'allow'); // defaults to cwd
+  assert.strictEqual(decide('Read', { file_path: '/etc/passwd' }, c).decision, 'deny');
+  assert.strictEqual(decide('Read', { file_path: path.join(c.repo, '../outside.txt') }, c).decision, 'deny');
+  assert.strictEqual(decide('Read', { file_path: path.join(c.repo, '.env') }, c).decision, 'deny');
+  assert.strictEqual(decide('Read', { file_path: path.join(c.configDir, 'config.json') }, c).decision, 'deny');
+  assert.strictEqual(decide('Glob', { pattern: '*', path: '/' }, c).decision, 'deny');
+  assert.strictEqual(decide('Read', {}, c).decision, 'deny'); // Read needs an explicit file
+});
+
+test('symlinks cannot escape a linked folder', () => {
+  const c = ctx();
+  const outside = path.join(c.root, 'outside'); fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'secret.txt'), 'x');
+  fs.symlinkSync(outside, path.join(c.repo, 'link'));
+  assert.strictEqual(decide('Read', { file_path: path.join(c.repo, 'link', 'secret.txt') }, c).decision, 'deny');
+  assert.strictEqual(decide('Write', { file_path: path.join(c.repo, 'link', 'new.txt'), content: 'x' }, c).decision, 'deny');
+});
+
+test('writes: ask in writable folders, deny in read-only, brain and elsewhere; free in workspace', () => {
+  const c = ctx();
+  const w = decide('Edit', { file_path: path.join(c.repo, 'a.ts'), old_string: 'a', new_string: 'b' }, c);
+  assert.strictEqual(w.decision, 'ask');
+  assert.strictEqual(w.grantKey, `edit:${c.repo}`);
+  assert.strictEqual(decide('Write', { file_path: path.join(c.ro, 'a.md'), content: '' }, c).decision, 'deny');
+  assert.strictEqual(decide('Write', { file_path: path.join(c.brainRoot, 'company.md'), content: '' }, c).decision, 'deny');
+  assert.strictEqual(decide('Write', { file_path: path.join(c.workspace, 'draft.md'), content: '' }, c).decision, 'allow');
+  assert.strictEqual(decide('Write', { file_path: path.join(c.brainRoot, 'files', 'legal', 'x.md'), content: '' }, c).decision, 'deny');
+  assert.strictEqual(decide('Write', { file_path: path.join(c.repo, '.env'), content: 'X=1' }, c).decision, 'deny');
+  const granted = ctx(); granted.grants.tools.push(`edit:${granted.repo}`);
+  assert.strictEqual(decide('Edit', { file_path: path.join(granted.repo, 'a.ts') }, granted).decision, 'allow');
+});
+
+test('commands always ask (never "always"), flag secrets, respect the role switch', () => {
+  const c = ctx();
+  const d = decide('Bash', { command: 'npm test', description: 'Run tests' }, c);
+  assert.strictEqual(d.decision, 'ask');
+  assert.strictEqual(d.grantKey, undefined);
+  assert.strictEqual(decide('Bash', { command: 'echo hi' }, c).decision, 'ask');
+  assert.strictEqual(decide('Bash', { command: 'cat .env' }, c).risk, 'danger');
+  assert.strictEqual(decide('Bash', { command: 'printenv' }, c).risk, 'danger');
+  assert.strictEqual(decide('Bash', { command: 'ls' }, ctx({ commands: false })).decision, 'deny');
+  assert.strictEqual(decide('Bash', { command: 'ls' }, ctx({ consult: true })).decision, 'deny');
+});
+
+test('integrations: off-role denied, reads allowed, writes ask, read-only mode allows all', () => {
+  const c = ctx();
+  assert.strictEqual(decide('mcp__github__list_issues', {}, c).decision, 'allow');
+  assert.strictEqual(decide('mcp__github__get_file_contents', {}, c).decision, 'allow');
+  assert.strictEqual(decide('mcp__github__create_pull_request', {}, c).decision, 'ask');
+  assert.strictEqual(decide('mcp__github__merge_pull_request', {}, c).decision, 'ask');
+  assert.strictEqual(decide('mcp__neon__run_sql', {}, c).decision, 'allow'); // server enforces read-only
+  assert.strictEqual(decide('mcp__stripe__list_charges', {}, c).decision, 'deny');
+  assert.strictEqual(decide('mcp__github__create_pull_request', {}, ctx({ consult: true })).decision, 'deny');
+  const g = ctx(); g.grants.tools.push('mcp__github__create_pull_request');
+  assert.strictEqual(decide('mcp__github__create_pull_request', {}, g).decision, 'allow');
+});
+
+test('crew tools, web, unknown tools', () => {
+  const c = ctx();
+  assert.strictEqual(decide('mcp__crew__save_my_notes', {}, c).decision, 'allow');
+  assert.strictEqual(decide('mcp__crew__save_my_notes', {}, ctx({ consult: true })).decision, 'deny');
+  assert.strictEqual(decide('mcp__crew__read_brain_file', {}, ctx({ consult: true })).decision, 'allow');
+  assert.strictEqual(decide('WebSearch', { query: 'x' }, c).decision, 'allow');
+  assert.strictEqual(decide('WebFetch', { url: 'https://example.com/a' }, c).decision, 'ask');
+  assert.strictEqual(decide('WebFetch', { url: 'https://example.com/a' }, ctx({ grants: { tools: [], domains: ['example.com'] } })).decision, 'allow');
+  assert.strictEqual(decide('Agent', {}, c).decision, 'deny');
+  for (const u of ['http://localhost:4747/', 'http://127.0.0.1:4747/api/approvals/x', 'http://[::1]/', 'http://192.168.1.1/', 'http://10.0.0.5/', 'http://169.254.169.254/latest/meta-data'])
+    assert.strictEqual(decide('WebFetch', { url: u }, c).decision, 'deny', u);
+  const local = decide('Bash', { command: 'curl -s http://127.0.0.1:4747/' }, c);
+  assert.strictEqual(local.risk, 'danger');
+  assert.match(local.warning, /solo-crew itself/);
+  assert.strictEqual(decide('mcp__vercel_builtin__list_projects', {}, c).decision, 'deny');
+  assert.strictEqual(decide('mcp__vercel_builtin__list_projects', {}, ctx({ integrations: { __vercel: {} } })).decision, 'allow');
+});
+
+test('config: secrets file is private, secrets never listed, reserved ids avoided', () => {
+  const dir = path.join(tmp(), 'cfg');
+  const cfg = new Config(dir);
+  const id = cfg.upsertIntegration({ type: 'github', name: 'GitHub', secret: 'ghp_supersecret1234', readonly: true, roles: ['engineer'] });
+  assert.strictEqual(id, 'github');
+  if (process.platform !== 'win32') {
+    assert.strictEqual(fs.statSync(path.join(dir, 'config.json')).mode & 0o777, 0o600);
+    assert.strictEqual(fs.statSync(dir).mode & 0o777, 0o700);
+  }
+  const listed = JSON.stringify(cfg.listIntegrations());
+  assert.ok(!listed.includes('supersecret'));
+  assert.match(listed, /••••1234/);
+  // editing without a new secret keeps the old one
+  cfg.upsertIntegration({ id, type: 'github', name: 'GitHub', secret: '', roles: ['engineer', 'qa'] });
+  assert.strictEqual(new Config(dir).getIntegration('github').secret, 'ghp_supersecret1234');
+  assert.strictEqual(cfg.upsertIntegration({ type: 'mcp', name: 'crew', url: 'https://x.example/mcp' }), 'crew-1');
+  assert.throws(() => cfg.upsertIntegration({ type: 'mcp', name: 'x', url: 'http://evil.example/mcp' }), /https/);
+  assert.throws(() => cfg.upsertIntegration({ type: 'neon', name: 'n' }), /required/);
+});
+
+test('config: dangerous folders cannot be linked', () => {
+  const t = tmp();
+  assert.throws(() => validateFolder('/', t), /whole disk/);
+  assert.throws(() => validateFolder(os.homedir(), t), /home folder/);
+  assert.throws(() => validateFolder('relative/path', t), /absolute/);
+  assert.throws(() => validateFolder(path.join(t, 'nope'), t), /does not exist/);
+  assert.throws(() => validateFolder(t, path.join(t, 'cfg')), /private config/);
+  const ok = path.join(t, 'proj'); fs.mkdirSync(ok);
+  assert.strictEqual(validateFolder(ok, path.join(t, 'cfg')), ok);
+});

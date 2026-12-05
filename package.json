@@ -1,13 +1,21 @@
 {
   "name": "solo-crew",
-  "version": "0.1.0",
-  "description": "A full company's worth of AI specialists for one person: click a specialist, talk, and let them consult each other.",
+  "version": "0.2.0",
+  "description": "A full company's worth of AI specialists for one person. Click a specialist, talk, let them consult each other, and give them secure access to your code, GitHub, Neon and Vercel.",
   "license": "MIT",
-  "bin": { "solo-crew": "app/server.js" },
+  "bin": {
+    "solo-crew": "app/server.js"
+  },
   "scripts": {
     "start": "node app/server.js",
     "demo": "node app/server.js --demo",
     "test": "node --test test/*.test.js"
   },
-  "engines": { "node": ">=18" }
+  "engines": {
+    "node": ">=18.14"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.337",
+    "zod": "^4.6.7"
+  }
 }

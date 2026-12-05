@@ -1,0 +1,161 @@
+// The security gate. Every tool call an agent makes passes through decide()
+// BEFORE it runs. It returns 'allow', 'deny' or 'ask' (ask = show the founder
+// an approval card). Nothing is allowed by default: unknown tools are denied.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+// Files agents may never read or write, even inside a linked folder.
+const SECRET_PATTERNS = [
+  /(^|[/\\])\.env($|\.|[/\\])/i,            // .env, .env.local, .env.production …
+  /(^|[/\\])\.envrc$/i,
+  /\.(pem|key|p12|pfx|keystore|jks|ppk|kdbx|asc|gpg)$/i,
+  /(^|[/\\])id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/i,
+  /(^|[/\\])\.(ssh|aws|gnupg|kube|docker|azure)([/\\]|$)/i,
+  /(^|[/\\])\.(npmrc|pypirc|netrc|git-credentials|pgpass)$/i,
+  /(^|[/\\])(credentials|secrets?)(\.[a-z]+)?$/i,
+  /(^|[/\\])\.vercel[/\\].*\.json$/i,
+  /(^|[/\\])service[-_]?account.*\.json$/i,
+  /(^|[/\\])\.claude([/\\]|\.json$)/i,       // Claude Code's own credentials/config
+];
+
+const READ_FILE_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS']);
+const WRITE_FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+const ALWAYS_OK = new Set(['TodoWrite', 'WebSearch']);
+
+// MCP tool names that only read. Anything else from an integration that isn't
+// in read-only mode needs the founder's approval.
+const READ_VERB = /^(get|list|search|find|describe|read|fetch|count|show|view|inspect|explain|lookup|check|aggregate|query_logs|compare|download)([_-]|$)/i;
+
+function isPrivateHost(h) {
+  h = h.replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h === '0.0.0.0' || h === '::1' || h === '::' ||
+    /^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+    /^f[cd][0-9a-f]{2}:/i.test(h) || /^fe80:/i.test(h) || /^::ffff:/i.test(h);
+}
+
+function isSecretPath(p) { return SECRET_PATTERNS.some(re => re.test(p)); }
+
+function realish(p) {
+  // Resolve symlinks for existing paths (or their nearest existing parent) so
+  // a link inside a linked folder can't point the agent outside it.
+  let cur = path.resolve(p);
+  const rest = [];
+  for (;;) {
+    try { return path.join(fs.realpathSync(cur), ...rest.reverse()); } catch { /* not there yet */ }
+    const parent = path.dirname(cur);
+    if (parent === cur) return path.resolve(p);
+    rest.push(path.basename(cur));
+    cur = parent;
+  }
+}
+
+const inside = (p, root) => p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+
+function filePathOf(tool, input, cwd) {
+  const raw = input.file_path ?? input.notebook_path ?? input.path ?? (tool === 'Glob' || tool === 'Grep' || tool === 'LS' ? cwd : undefined);
+  if (typeof raw !== 'string' || !raw) return null;
+  return realish(path.isAbsolute(raw) ? raw : path.join(cwd, raw.replace(/^~(?=$|[/\\])/, os.homedir())));
+}
+
+function short(s, n = 140) { s = String(s ?? ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+
+/**
+ * ctx = {
+ *   role, consult,                 // consult = read-only colleague call
+ *   cwd, workspace,                // role scratch folder (always writable, no approval)
+ *   folders: [{ path, write }],    // linked project folders
+ *   brainRoot, configDir,
+ *   commands,                      // may this role run shell commands (with approval)?
+ *   integrations: { id: { readonly } },
+ *   grants: { tools: [], domains: [] },
+ * }
+ */
+function decide(tool, input = {}, ctx) {
+  // solo-crew's own tools validate their inputs themselves.
+  if (tool.startsWith('mcp__crew__')) {
+    if (ctx.consult && tool !== 'mcp__crew__read_brain_file') return { decision: 'deny', reason: 'consulted colleagues are read-only' };
+    return { decision: 'allow' };
+  }
+  if (tool.startsWith('mcp__vercel_builtin__')) {
+    return ctx.integrations.__vercel ? { decision: 'allow' } : { decision: 'deny', reason: 'Vercel is not enabled for this role' };
+  }
+  if (ALWAYS_OK.has(tool)) return { decision: 'allow' };
+
+  // ---- files
+  if (READ_FILE_TOOLS.has(tool) || WRITE_FILE_TOOLS.has(tool)) {
+    const p = filePathOf(tool, input, ctx.cwd);
+    if (!p) return { decision: 'deny', reason: 'missing file path' };
+    if (isSecretPath(p)) return { decision: 'deny', reason: `"${short(p, 80)}" looks like a secrets file; agents may not open it` };
+    if (inside(p, ctx.configDir)) return { decision: 'deny', reason: 'solo-crew private config is off limits' };
+    const writing = WRITE_FILE_TOOLS.has(tool);
+    if (inside(p, ctx.workspace)) return { decision: 'allow' };
+    if (inside(p, ctx.brainRoot)) {
+      return writing
+        ? { decision: 'deny', reason: 'change the company brain with the crew tools (save_my_notes, log_decision, …), not by editing files' }
+        : { decision: 'allow' };
+    }
+    const folder = ctx.folders.find(f => inside(p, f.path));
+    if (!folder) return { decision: 'deny', reason: `"${short(p, 80)}" is outside the folders linked to this role` };
+    if (!writing) return { decision: 'allow' };
+    if (ctx.consult) return { decision: 'deny', reason: 'consulted colleagues are read-only' };
+    if (!folder.write) return { decision: 'deny', reason: `this role has read-only access to ${folder.path}` };
+    if (ctx.grants.tools.includes(`edit:${folder.path}`)) return { decision: 'allow' };
+    return {
+      decision: 'ask', risk: 'write',
+      summary: `${tool === 'Write' ? 'Create/overwrite' : 'Edit'} ${path.relative(folder.path, p) || p}`,
+      detail: tool === 'Write' ? short(input.content, 1200) : tool === 'Edit' ? `- ${short(input.old_string, 500)}\n+ ${short(input.new_string, 500)}` : short(JSON.stringify(input), 800),
+      grantKey: `edit:${folder.path}`, grantLabel: `Always let this role edit files in ${path.basename(folder.path)}`,
+    };
+  }
+
+  // ---- shell: always asks, every single time
+  if (tool === 'Bash' || tool === 'BashOutput' || tool === 'KillShell' || tool === 'KillBash') {
+    if (tool !== 'Bash') return { decision: 'allow' }; // reading/killing its own background shell
+    if (ctx.consult) return { decision: 'deny', reason: 'consulted colleagues cannot run commands' };
+    if (!ctx.commands) return { decision: 'deny', reason: 'running commands is turned off for this role (Integrations → access)' };
+    const cmd = String(input.command || '');
+    const touchesLocal = /\b(localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?)\b|crew-token|\/api\/approvals/i.test(cmd);
+    const touchesSecrets = SECRET_PATTERNS.some(re => cmd.split(/\s+/).some(w => re.test(w))) || /\b(printenv|env)\b|\$\{?[A-Z_]*(TOKEN|KEY|SECRET|PASSWORD)/.test(cmd);
+    return {
+      decision: 'ask', risk: touchesSecrets || touchesLocal ? 'danger' : 'command',
+      summary: input.description ? short(input.description) : 'Run a command',
+      detail: cmd,
+      warning: touchesSecrets ? 'This command may read secrets or credentials.'
+        : touchesLocal ? 'This command talks to services on your computer (possibly solo-crew itself). Only allow it if you expected that.' : null,
+    };
+  }
+
+  // ---- web
+  if (tool === 'WebFetch') {
+    let host = '';
+    try { host = new URL(String(input.url)).hostname.toLowerCase(); } catch { return { decision: 'deny', reason: 'invalid URL' }; }
+    if (isPrivateHost(host)) return { decision: 'deny', reason: 'agents may not open local or private-network addresses' };
+    if (ctx.grants.domains.includes(host)) return { decision: 'allow' };
+    if (ctx.consult) return { decision: 'deny', reason: 'consulted colleagues cannot fetch new web pages; use web search' };
+    return {
+      decision: 'ask', risk: 'web', summary: `Open ${host}`, detail: String(input.url),
+      grantKey: `domain:${host}`, grantLabel: `Always allow this role to open ${host}`,
+    };
+  }
+
+  // ---- integrations (remote MCP servers)
+  const m = tool.match(/^mcp__([^_]+(?:_[^_]+)*?)__(.+)$/);
+  if (m) {
+    const [, server, name] = m;
+    const it = ctx.integrations[server];
+    if (!it) return { decision: 'deny', reason: `the ${server} integration is not enabled for this role` };
+    if (it.readonly || READ_VERB.test(name)) return { decision: 'allow' };
+    if (ctx.consult) return { decision: 'deny', reason: 'consulted colleagues are read-only' };
+    if (ctx.grants.tools.includes(tool)) return { decision: 'allow' };
+    return {
+      decision: 'ask', risk: 'write', summary: `${it.label || server}: ${name.replace(/_/g, ' ')}`,
+      detail: short(JSON.stringify(input, null, 2), 1500),
+      grantKey: `tool:${tool}`, grantLabel: `Always allow ${it.label || server} → ${name}`,
+    };
+  }
+
+  return { decision: 'deny', reason: `${tool} is not available in solo-crew` };
+}
+
+module.exports = { decide, isSecretPath, SECRET_PATTERNS, READ_VERB };

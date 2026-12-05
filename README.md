@@ -1,7 +1,7 @@
 # solo-crew
 
 **A whole company's worth of AI specialists for one person.**
-Click a specialist, tell them what you need, and let them consult each other. They all share one "company brain", so you never re-explain your business again.
+Click a specialist, tell them what you need, and let them consult each other. They all share one "company brain", so you never re-explain your business again. With your permission, they can work directly in your code, GitHub, Neon and Vercel.
 
 ```
 ┌──────────────────┬──────────────────────────────────────────────────┐
@@ -24,6 +24,8 @@ Click a specialist, tell them what you need, and let them consult each other. Th
 
 Built for solo founders and indie hackers who run the whole system themselves.
 
+> **v0.2:** specialists can now work in your repos and connected services, with an approval card for anything that changes something. See [Integrations and security](#integrations-and-security).
+
 ## Why
 
 When you're one person running a product, every AI chat starts cold. You re-explain what the product is, who it's for and what you decided last week. The marketing chat doesn't know what legal said, and generic "act as a lawyer" prompts give generic answers.
@@ -36,33 +38,56 @@ solo-crew fixes that with three ideas:
 
 ## Quick start
 
-Requires **Node.js 18+**. No dependencies to install.
+Requires **Node.js 18.14+**.
 
 ```bash
 git clone https://github.com/<you>/solo-crew.git
 cd solo-crew
-cp .env.example .env        # add your API key
+npm install
 npm start                   # → http://localhost:4747
 ```
 
-Just want to look around first? `npm run demo` runs with canned offline replies and no API key.
+**Sign in to Claude** in one of two ways:
+- **Use your Claude plan:** install Claude Code (`npm i -g @anthropic-ai/claude-code`), run `claude` once and type `/login`. solo-crew uses the same login.
+- **Or use an API key:** `cp .env.example .env` and set `ANTHROPIC_API_KEY`.
 
-Then click **🧭 Chief of Staff** and say *"let's set up the company brief"*. It interviews you and fills in the brain that every other specialist reads.
+Then:
+1. Click **🧭 Chief of Staff** and say *"let's set up the company brief"*.
+2. Open **🔌 Integrations & access**. Link your project folder to the Engineer, QA and so on, and connect GitHub, Neon or Vercel for the roles that need them.
 
-## Choosing an AI provider
+Just want to look around? `npm run demo` runs offline with canned replies.
 
-Set it in `.env`:
+## Integrations and security
 
-| Provider | `.env` |
-|---|---|
-| **Claude** (default) | `ANTHROPIC_API_KEY=sk-ant-…` (optional `CREW_MODEL=…`) |
-| OpenAI | `CREW_PROVIDER=openai` `OPENAI_API_KEY=…` `CREW_MODEL=…` |
-| OpenRouter, Groq, Together… | `CREW_PROVIDER=openai` `OPENAI_API_KEY=…` `CREW_BASE_URL=https://openrouter.ai/api/v1` `CREW_MODEL=…` |
-| Local (Ollama, LM Studio) | `CREW_PROVIDER=openai` `CREW_BASE_URL=http://localhost:11434/v1` `CREW_MODEL=llama3.1` |
+Specialists run on the **Claude Agent SDK**, the engine behind Claude Code. Each one can:
 
-With Claude, agents can also **search the web** for current facts like laws, prices, competitors and platform rules. Turn it off with `CREW_WEB_SEARCH=0`.
+| | What | Needs your approval? |
+|---|---|---|
+| 📁 | Read the project folders you link to that role | no |
+| ✏️ | Edit files in folders you marked "can edit" | **yes**, or "always" per folder |
+| ⌨️ | Run shell commands (if you enable it for that role) | **yes, every command** |
+| 🐙 | GitHub: read code, issues and PRs; create issues or PRs | reads no; writes **yes** (or read-only mode) |
+| 🟢 | Neon: inspect schema, run queries, manage branches | reads no; writes **yes** (or read-only mode) |
+| ▲ | Vercel: projects, deployments, build logs (read-only) | no |
+| 🔌 | Any other remote MCP server | reads no; writes **yes** |
+| 🌐 | Search the web / open a page | search no; new site **yes** (once) |
 
-Any model works, but consults and memory rely on tool calling, so use a model that supports tools.
+When an agent needs approval, you get a card showing exactly what it wants to do (the command, the diff, the API call). You choose **Deny**, **Allow once** or **Always**. Everything not listed above is blocked. `.env` files and credentials are blocked even inside linked folders. Integration keys are stored only on your machine (`~/.config/solo-crew`, owner-only permissions) and are never given to the AI.
+
+**Read [SECURITY.md](SECURITY.md)** for the full model.
+
+### Connecting services
+
+| Service | What to create | Tip |
+|---|---|---|
+| GitHub | [Fine-grained personal access token](https://github.com/settings/personal-access-tokens) | Limit it to the repos you want; read-only permissions are safest |
+| Neon | API key (Neon Console → Account settings → API keys) | Keep "read-only" ticked unless you want agents to change databases |
+| Vercel | [Access token](https://vercel.com/account/tokens) scoped to your team | Read-only by design: Vercel's own MCP server only accepts allow-listed apps, so solo-crew uses Vercel's REST API |
+| Anything else | URL of a remote MCP server (+ token) | https only |
+
+## Other AI providers
+
+You can use OpenAI, OpenRouter or a local model (Ollama) with `CREW_PROVIDER=openai` (see `.env.example`). That uses the plain chat engine: specialists, consults and the brain all work, but there's **no file access, commands or integrations**. Those need the Claude engine.
 
 ## How it works
 
@@ -123,9 +148,9 @@ It's just files. You can edit them in the app (🧠 Company brain), in your edit
 
 **Add or change a role:** edit or add a file in `agents/`. The frontmatter `name` and `description` plus the body are the role's prompt. Icons, titles and groups for the built-in roles live in `app/agents.js` (`ROLE_META`). Custom roles get a 🤖 and appear under "Other". Add a matching `templates/company/roles/<name>.md` if you want a starter notes file.
 
-## Bonus: Claude Code mode (for hands-on coding)
+## Bonus: use the same crew inside Claude Code
 
-The web app's specialists can't see your code; you paste what they need. For real code work, the same roles are available as **Claude Code subagents** that read and edit your repo **and share the same brain**:
+If you prefer the terminal, the same roles install as **Claude Code subagents** that **share the same brain**:
 
 ```bash
 ./install.sh                   # agents → ~/.claude/agents, commands → ~/.claude/commands
@@ -135,28 +160,27 @@ The web app's specialists can't see your code; you paste what they need. For rea
 
 In Claude Code you then get `/crew-onboard`, `/crew-standup`, `/crew-remember <fact>` and `/crew-ask <role> <request>`, and can say "use the qa agent to…". A decision made in the app is visible in Claude Code and the other way round.
 
-## Privacy and security
+## Privacy
 
-- Runs on your machine and listens on `127.0.0.1` only. It refuses cross-site requests and requests for other hostnames.
-- Your brain and chats stay in local files. The only data that leaves your machine is what's sent to the AI provider you chose.
-- Agents are told never to store secrets or users' personal data in the brain. Still, don't paste secrets into chats.
-- Legal and finance agents help you prepare and understand. They are not professional advice.
+Everything runs on your computer. The company brain, your chats and your keys are local files. The only data that leaves your machine is what goes to Claude (or the provider you chose) and to the services you connected. Legal and finance agents help you prepare and understand; they are not professional advice.
 
 ## Development
 
 ```bash
-npm test          # unit tests (node:test, no deps)
+npm test          # unit + security tests, plus an end-to-end test that drives the
+                  # real Agent SDK against a local fake of the Claude API (offline)
 npm run demo      # offline mock provider, brain in ./.demo-brain
 ```
 
-The code is small on purpose: `app/server.js` (HTTP and SSE), `app/agents.js` (prompts, tools, agent loop), `app/providers.js` (Anthropic, OpenAI-compatible and mock adapters), `app/brain.js` (files), and `app/public/` (vanilla JS UI). See [docs/architecture.md](docs/architecture.md).
+The code is small on purpose: `app/server.js` (HTTP and SSE), `app/engine-agent.js` (Agent SDK engine), `app/gate.js` (the security gate), `app/config.js` (private keys and access), `app/agents.js` (prompts, brain tools, plain chat engine), `app/providers.js`, `app/brain.js`, and `app/public/` (vanilla JS UI, no build step). See [docs/architecture.md](docs/architecture.md).
 
 ## Roadmap
 
 - Token-by-token streaming (today you see live progress: consults, handoffs, saves)
 - File and image uploads (attach a contract for Legal, a screenshot for the Designer)
+- One-click OAuth for integrations (today: tokens)
+- More built-in integrations (Stripe, Metricool, Google Analytics, Gmail)
 - "Meeting" mode: put one question to several specialists and get a joint recommendation
-- Optional read-only access to a local repo for the Engineer, Architect and QA
 - Role packs (SaaS, mobile app, e-commerce, agency)
 
 ## License

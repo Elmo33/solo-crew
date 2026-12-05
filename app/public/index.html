@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="crew-token" content="__CREW_TOKEN__">
   <title>solo-crew</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧭</text></svg>">
@@ -16,6 +17,7 @@
     <nav id="roles" aria-label="Specialists"></nav>
     <div class="side-foot">
       <button id="brainBtn" class="ghost">🧠 Company brain</button>
+      <button id="integrationsBtn" class="ghost">🔌 Integrations &amp; access</button>
       <div id="providerInfo" class="muted small"></div>
     </div>
   </aside>
@@ -69,7 +71,23 @@
         </div>
       </div>
     </section>
+    <section id="integrationsView" hidden>
+      <header class="chat-head">
+        <button id="menuBtn3" class="ghost icon-btn" aria-label="Show specialists">☰</button>
+        <div class="who">
+          <span class="role-icon">🔌</span>
+          <div>
+            <h1>Integrations &amp; access</h1>
+            <p class="muted small">What each specialist can see and do. Everything else is blocked.</p>
+          </div>
+        </div>
+        <button id="backBtn2" class="ghost">Back to chat</button>
+      </header>
+      <div id="integrationsBody" class="settings"></div>
+    </section>
   </main>
+
+  <div id="approvalModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="approvalTitle"></div>
 
   <script src="/markdown.js"></script>
   <script src="/app.js"></script>
