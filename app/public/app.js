@@ -553,6 +553,7 @@ async function openFilesPanel() {
   const r = state.byId[roleId];
   $('#filesTitle').textContent = `${r.title}'s files`;
   $('#filesDir').textContent = `${state.config.brain}/files/${roleId}`;
+  $('#filesPanel').style.setProperty('--head-h', `${$('#chatView .chat-head').offsetHeight}px`);
   $('#filesPanel').hidden = false;
   $('#filesList').innerHTML = '<div class="empty-state"><span class="spinner"></span></div>';
   const files = await api(`/api/files/${roleId}`);
