@@ -37,6 +37,7 @@ const { Config, INTEGRATION_TYPES, newToken, validateFolder } = require('./confi
 const { Projects, migrate, needsMigration, norm } = require('./projects');
 let { pickFolder, revealFolder } = require('./folder-picker');
 const { Approvals } = require('./approvals');
+const { DecisionLog } = require('./decision-log');
 const { testVercel } = require('./vercel-tools');
 const attachments = require('./attachments');
 const { Memory } = require('./memory');
@@ -89,12 +90,13 @@ const launchPath = launchArg ? path.resolve(launchArg) : null;
 const launchMatch = launchPath ? projects.forPath(launchPath) : null;
 const usable = p => (p && !p.archived ? p : null);
 
-const approvals = new Approvals({ onEvent: ev => broadcast(ev) });
+const approvals = new Approvals({ onEvent: ev => broadcast(ev), log: () => decisionLog });
 const usage = new Usage(config); // budget and models are for the whole install
 const roles = {}; // the live team, filled by team.apply() in openProject()
 
 // Everything below belongs to the active project and is rebuilt on a switch.
 let project, pconfig, brain, lawPack, seeded, memory, memoryCreated, team, business, crew, capture, automations;
+let decisionLog; // Echo Phase 0: approval-card outcomes of the active project (decision-log.js)
 let automationsOn = false;
 
 // Team choice per project; falls back to the install-wide choice of older versions.
@@ -154,6 +156,7 @@ function openProject(p) {
   seeded = brain.seed();
   memory = new Memory(brain);
   memoryCreated = memory.init(); // only creates missing files; never changes existing ones
+  decisionLog = new DecisionLog({ dataRoot: HOME, projectId: p.id, check: t => memory.check(t) });
   team = new Team({ agentsDir: path.join(ROOT, 'agents'), brain, config: teamStore(p.id) });
   team.apply(roles);
   business = new Business(brain, memory);
