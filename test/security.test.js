@@ -152,3 +152,23 @@ test('config: dangerous folders cannot be linked', () => {
   const ok = path.join(t, 'proj'); fs.mkdirSync(ok);
   assert.strictEqual(validateFolder(ok, path.join(t, 'cfg')), ok);
 });
+
+test('chief of staff sees the live team access map (no secrets)', () => {
+  const { AgentCrew } = require('../app/engine-agent');
+  const { Brain } = require('../app/brain');
+  const { loadRoles } = require('../app/agents');
+  const t = tmp();
+  const repo = path.join(t, 'repo'); fs.mkdirSync(repo);
+  const cfg = new Config(path.join(t, 'cfg'));
+  cfg.setRoleAccess('engineer', { folders: [{ path: repo, write: true }], commands: true });
+  cfg.upsertIntegration({ type: 'github', secret: 'github_pat_SECRET', readonly: true, roles: ['engineer', 'legal'] });
+  const brain = new Brain(path.join(t, 'brain'), path.join(__dirname, '..', 'templates', 'company'));
+  brain.seed();
+  const crew = new AgentCrew({ roles: loadRoles(path.join(__dirname, '..', 'agents')), brain, config: cfg, approvals: {} });
+  const prompt = crew.systemPromptFor('chief-of-staff', { consult: null, access: cfg.roleAccess('chief-of-staff'), integrations: [], workspace: t });
+  assert.match(prompt, /Integrations & access/);
+  assert.match(prompt, new RegExp(`engineer.*${repo.replace(/[\\/]/g, '.')} \\(can edit\\); can run commands.*github \\(read-only\\)`));
+  assert.match(prompt, /`legal`.*services: github \(read-only\)/);
+  assert.match(prompt, /`marketing`.*brain and web only/);
+  assert.doesNotMatch(prompt, /SECRET/);
+});

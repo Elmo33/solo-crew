@@ -37,9 +37,9 @@ function renderRoles() {
   const groups = {};
   for (const r of state.roles) (groups[r.group] ||= []).push(r);
   $('#roles').innerHTML = Object.entries(groups).map(([g, rs]) => `
-    <div class="group"><div class="group-name">${esc(g)}</div>
+    <div class="group" data-group="${esc(g)}"><div class="group-name">${esc(g)}</div>
       ${rs.map(r => `
-        <button class="role ${r.id === state.current ? 'active' : ''}" data-role="${r.id}" title="${esc(r.tagline)}">
+        <button class="role ${r.id === state.current ? 'active' : ''}" data-role="${r.id}" title="${esc(r.tagline)}"${r.id === state.current ? ' aria-current="page"' : ''}>
           <span class="role-icon">${r.icon}</span>
           <span class="role-text"><span class="role-name">${esc(r.title)}</span><span class="role-tag">${esc(r.tagline)}</span></span>
           ${state.sending.has(r.id) ? '<span class="dot busy" title="working…"></span>' : ''}
@@ -72,6 +72,7 @@ async function selectRole(id) {
   showView('chat');
   document.body.classList.remove('nav-open');
   const r = state.byId[id];
+  $('#chatView').dataset.group = r.group;
   $('#roleIcon').textContent = r.icon;
   $('#roleTitle').textContent = r.title;
   $('#roleTagline').textContent = r.tagline;
@@ -93,7 +94,7 @@ async function selectRole(id) {
 function emptyState(r) {
   const extra = r.id === 'chief-of-staff' && state.config?.unfilled
     ? '<p>Your company brief is still empty. Say <b>"let\'s set up the company brief"</b> and I\'ll interview you; every specialist reads it.</p>' : '';
-  return `<div class="empty"><div class="big">${r.icon}</div><h2>${esc(r.title)}</h2><p class="muted">${esc(r.tagline)}.</p>${extra}
+  return `<div class="empty"><div class="head-avatar">${r.icon}</div><h2>${esc(r.title)}</h2><p class="muted">${esc(r.tagline)}.</p>${extra}
     <p class="muted small">I can consult any colleague. Try “ask legal …” or type <b>@</b> to mention one.</p></div>`;
 }
 
@@ -119,12 +120,12 @@ function activityHtml(acts, final) {
   const blocked = acts.filter(a => a.type === 'blocked' || (a.type === 'approval' && a.decision === 'deny')).length;
   const items = acts.map(a => {
     const via = a.via ? ` <span class="muted">(${esc(state.byId[a.via]?.title || a.via)})</span>` : '';
-    if (a.type === 'blocked') return `<li class="blocked">⛔ ${esc(a.label)}${via} <span class="muted">— ${esc(a.reason)}</span></li>`;
+    if (a.type === 'blocked') return `<li class="blocked">⛔ ${esc(a.label)}${via} <span class="muted">(${esc(a.reason)})</span></li>`;
     if (a.type === 'approval') return `<li class="${a.decision === 'deny' ? 'blocked' : ''}">${a.decision === 'deny' ? '🙅 Declined' : '✅ Approved'}: ${esc(a.summary || a.label)}</li>`;
     return `<li>${mdInline(a.label)}${via}</li>`;
   }).join('');
   const last = acts[acts.length - 1];
-  const head = final ? `🛠 ${acts.length} action${acts.length > 1 ? 's' : ''}${blocked ? ` · ${blocked} blocked` : ''}` : `<span class="spinner"></span> ${mdInline(last.label || last.summary || 'working')}`;
+  const head = final ? `🛠 ${acts.length} action${acts.length > 1 ? 's' : ''}${blocked ? `, ${blocked} blocked` : ''}` : `<span class="spinner"></span> ${mdInline(last.label || last.summary || 'working')}`;
   return `<details class="activity"${final ? '' : ' open'}><summary>${head}</summary><ul>${items}</ul></details>`;
 }
 const mdInline = s => md(String(s || '')).replace(/^<p>|<\/p>$/g, '');
@@ -134,11 +135,10 @@ function eventsHtml(events = [], final = false) {
   const parts = [];
   const acts = events.filter(e => ['tool', 'blocked', 'approval'].includes(e.type));
   if (acts.length) parts.push(activityHtml(acts, final));
+  const failed = [...new Set(events.filter(e => e.type === 'integration_error').map(e => e.server))];
+  if (failed.length) parts.push(`<div class="chip warn">⚠️ Couldn't connect to ${failed.map(f => `<b>${esc(f)}</b>`).join(', ')}. Open Integrations and use Test to see why.</div>`);
   for (const ev of events) {
-    if (ev.type === 'integration_error') {
-      parts.push(`<div class="chip warn">⚠️ Couldn't connect to <b>${esc(ev.server)}</b> (${esc(ev.status)}). Check it under Integrations.</div>`);
-      continue;
-    }
+    if (ev.type === 'integration_error') continue;
     if (ev.type === 'consult_start') {
       consults[ev.id] = parts.length;
       parts.push(consultHtml(ev, !final, final));
@@ -160,7 +160,7 @@ function eventsHtml(events = [], final = false) {
 function consultHtml(ev, pending, unanswered = false) {
   const to = state.byId[ev.to] || { icon: '🤖', title: ev.to };
   const status = pending ? '<span class="spinner"></span> asking…' : unanswered ? '⚠️ no answer' : ev.error ? '⚠️ failed' : 'answered';
-  return `<details class="consult ${pending ? 'pending' : ''}">
+  return `<details class="consult ${pending ? 'pending' : ''}" data-group="${esc(state.byId[ev.to]?.group || 'Other')}">
     <summary><span class="role-icon">${to.icon}</span> Consulted <b>${esc(to.title)}</b> <span class="muted small">${status}</span></summary>
     <div class="consult-body">
       <div class="q"><span class="label">Question</span>${md(ev.question)}</div>
@@ -180,6 +180,7 @@ function messageEl(m) {
     el.innerHTML = `<div class="bubble">${esc(m.text).replace(/\n/g, '<br>')}</div>`;
   } else {
     const r = state.byId[state.current];
+    el.dataset.group = r.group;
     el.innerHTML = `<div class="avatar">${r.icon}</div><div class="body">${eventsHtml(m.events, true)}<div class="bubble md">${md(m.text)}</div>
       <div class="msg-actions"><button class="link copy">Copy</button></div></div>`;
     el.querySelector('.copy').onclick = e => {
@@ -198,6 +199,7 @@ function pendingEl(roleId) {
   const el = document.createElement('div');
   el.className = 'msg assistant pending';
   el.id = 'pending';
+  el.dataset.group = r.group;
   el.innerHTML = `<div class="avatar">${r.icon}</div><div class="body">${eventsHtml(p.events)}
     ${p.thinking ? `<div class="bubble md thinking-text">${md(p.thinking)}</div>` : ''}
     <div class="bubble typing"><span></span><span></span><span></span></div></div>`;
@@ -412,8 +414,8 @@ $('#main').addEventListener('click', () => document.body.classList.remove('nav-o
 async function loadConfig() {
   const c = state.config = await api('/api/config');
   $('#providerInfo').innerHTML = c.engine === 'agent'
-    ? `Claude Agent SDK · <span title="${esc(c.auth)}">${esc(c.auth?.startsWith('API') ? 'API key' : 'Claude login')}</span>`
-    : `${esc(c.provider)} · <code>${esc(c.model)}</code>`;
+    ? `Running on Claude (${esc(c.auth?.startsWith('API') ? 'API key' : 'your Claude login')})`
+    : `Running on ${esc(c.provider)}, model <code>${esc(c.model)}</code>`;
   const banner = $('#banner');
   if (!c.configured) {
     banner.hidden = false;
@@ -425,6 +427,15 @@ async function loadConfig() {
     banner.innerHTML = 'Demo mode: replies are canned. Add <code>ANTHROPIC_API_KEY</code> (or another provider) to <code>.env</code> to talk to real agents.';
   } else banner.hidden = true;
   updateComposer();
+}
+
+// -------------------------------------------------------------- toasts
+function toast(text, bad = false) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (bad ? ' bad' : '');
+  el.textContent = text;
+  $('#toasts').appendChild(el);
+  setTimeout(() => el.remove(), 2600);
 }
 
 // ----------------------------------------------------------- approvals
@@ -439,15 +450,15 @@ function closeApproval(id) {
   if (i >= 0) approvalQueue.splice(i, 1);
   renderApproval();
 }
-const RISK = { write: ['✏️', 'Wants to make a change'], command: ['⌨️', 'Wants to run a command'], danger: ['⚠️', 'Wants to run a sensitive command'], web: ['🌐', 'Wants to open a website'] };
+const RISK = { write: ['✏️', 'wants to make a change'], command: ['⌨️', 'wants to run a command'], danger: ['⚠️', 'wants to run a sensitive command'], web: ['🌐', 'wants to open a website'] };
 function renderApproval() {
   const modal = $('#approvalModal');
   const a = approvalQueue[0];
   if (!a) { modal.hidden = true; modal.innerHTML = ''; return; }
   const r = state.byId[a.role] || { icon: '🤖', title: a.role };
   const [icon, verb] = RISK[a.risk] || ['❓', 'Needs your approval'];
-  modal.innerHTML = `<div class="modal-card risk-${esc(a.risk)}">
-    <div class="modal-head"><span class="role-icon">${r.icon}</span><div><div class="muted small">${esc(r.title)} · ${icon} ${esc(verb)}</div>
+  modal.innerHTML = `<div class="modal-card risk-${esc(a.risk)}" data-group="${esc(r.group || 'Other')}">
+    <div class="modal-head"><span class="head-avatar">${r.icon}</span><div><div class="muted small">${esc(r.title)} ${icon} ${esc(verb.toLowerCase())}</div>
       <h2 id="approvalTitle">${esc(a.summary || a.tool)}</h2></div>
       ${approvalQueue.length > 1 ? `<span class="badge">${approvalQueue.length}</span>` : ''}</div>
     ${a.warning ? `<p class="warn-text">⚠️ ${esc(a.warning)}</p>` : ''}
@@ -473,136 +484,263 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#appro
 async function loadPendingApprovals() { for (const a of await api('/api/approvals')) showApproval(a); }
 
 // -------------------------------------------------------- integrations
-const integ = { data: null, adding: null };
-async function openIntegrations() {
+// Who usually needs each service (least privilege by default).
+const SUGGESTED = {
+  github: ['engineer', 'qa', 'architect', 'security', 'devops', 'product-manager', 'support'],
+  neon: ['engineer', 'architect', 'devops', 'security'],
+  vercel: ['devops', 'engineer'],
+  metricool: ['marketing', 'content', 'chief-of-staff'],
+  resend: ['support', 'marketing', 'engineer'],
+  mcp: [],
+};
+const integ = { data: null, adding: null, tab: 'connections', open: new Set() };
+
+async function openIntegrations(tab) {
   if (!(await confirmLeaveBrain())) return;
   state.brainDirty = false;
+  if (tab) integ.tab = tab;
   showView('integrations');
   document.body.classList.remove('nav-open');
   integ.data = await api('/api/integrations');
   renderIntegrations();
 }
-function roleChecks(name, selected) {
-  return `<div class="role-checks">${state.roles.map(r => `<label><input type="checkbox" name="${name}" value="${r.id}"${selected.includes(r.id) ? ' checked' : ''}> ${r.icon} ${esc(r.title)}</label>`).join('')}</div>`;
+async function reloadIntegrations() { integ.data = await api('/api/integrations'); renderIntegrations(); }
+
+function groupedRoles() {
+  const groups = {};
+  for (const r of state.roles) (groups[r.group] ||= []).push(r);
+  return groups;
 }
+
+// Role picker: grouped by department, with All / None / Suggested.
+function rolePicker(type, selected) {
+  const groups = groupedRoles();
+  const sugg = SUGGESTED[type] || [];
+  return `<div class="picker" data-picker data-type="${esc(type)}">
+    <div class="picker-bar">
+      <span class="count" data-count>${selected.length} of ${state.roles.length} specialists</span>
+      ${sugg.length ? '<button type="button" class="ghost" data-pick="suggested" title="The specialists that usually need this">Suggested</button>' : ''}
+      <button type="button" class="ghost" data-pick="all">Select all</button>
+      <button type="button" class="ghost" data-pick="none">Clear</button>
+    </div>
+    ${Object.entries(groups).map(([g, rs]) => `
+      <div class="picker-group" data-group="${esc(g)}">
+        <button type="button" class="picker-group-head" data-pick-group="${esc(g)}" title="Select or clear everyone in ${esc(g)}">${esc(g)}</button>
+        <div class="picker-items">${rs.map(r => `
+          <label class="picker-item" data-group="${esc(g)}"><input type="checkbox" name="roles" value="${r.id}"${selected.includes(r.id) ? ' checked' : ''}>${r.icon} ${esc(r.title)}</label>`).join('')}
+        </div>
+      </div>`).join('')}
+  </div>`;
+}
+function updatePickerCount(picker) {
+  const n = picker.querySelectorAll('input[name=roles]:checked').length;
+  picker.querySelector('[data-count]').textContent = `${n} of ${state.roles.length} specialists`;
+}
+
+function rolePills(ids) {
+  return ids.map(id => {
+    const r = state.byId[id];
+    return r ? `<span class="role-pill" data-group="${esc(r.group)}">${r.icon} ${esc(r.title)}</span>` : '';
+  }).join('');
+}
+
 function renderIntegrations() {
   const d = integ.data;
   const body = $('#integrationsBody');
   if (d.engine !== 'agent') {
-    body.innerHTML = `<div class="card"><p>Integrations, linked folders and commands need the <b>Claude engine</b>. You're on <code>${esc(state.config.provider)}</code>. Remove <code>CREW_PROVIDER</code>/<code>CREW_ENGINE</code> from <code>.env</code> (or set <code>CREW_ENGINE=agent</code>) and restart.</p></div>`;
+    body.innerHTML = `<div class="form-card"><p>Integrations, linked folders and commands need the <b>Claude engine</b>. This copy of solo-crew is running on <code>${esc(state.config.provider)}</code>. Remove <code>CREW_PROVIDER</code> and <code>CREW_ENGINE</code> from <code>.env</code> and restart to switch.</p></div>`;
     return;
   }
-  const conns = d.integrations.map(it => `
-    <div class="card conn" data-id="${esc(it.id)}">
-      <div class="conn-head"><span class="conn-icon">${it.icon}</span><div><b>${esc(it.name)}</b> <span class="muted small">${esc(it.label)} · ${it.readonly ? '🔒 read-only' : 'read + write (writes need approval)'} · key ${esc(it.secretHint || 'none')}</span>
-        <div class="small">${it.roles.length ? it.roles.map(r => `<span class="mini-chip">${state.byId[r]?.icon || ''} ${esc(state.byId[r]?.title || r)}</span>`).join(' ') : '<span class="muted">No specialist can use this yet</span>'}</div></div>
-        <div class="conn-actions"><button class="ghost" data-act="test">Test</button><button class="ghost" data-act="edit">Edit</button><button class="ghost danger" data-act="remove">Remove</button></div></div>
-      <div class="test-result small"></div>
-    </div>`).join('') || '<p class="muted">No connections yet.</p>';
-
-  const form = integ.adding ? integrationForm(integ.adding) : `
-    <div class="add-row">${Object.entries(d.types).map(([k, t]) => `<button class="ghost" data-add="${k}">${t.icon} Add ${esc(t.label)}</button>`).join('')}</div>`;
-
-  const access = state.roles.map(r => {
-    const a = d.access[r.id] || { folders: [], commands: false };
-    const g = d.grants[r.id] || {};
-    const grants = [...(g.tools || []).map(v => ['tools', v]), ...(g.domains || []).map(v => ['domains', v])];
-    const ints = d.integrations.filter(it => it.roles.includes(r.id));
-    return `<div class="card access" data-role="${r.id}">
-      <div class="conn-head"><span class="conn-icon">${r.icon}</span><div><b>${esc(r.title)}</b>
-        <div class="small muted">${ints.length ? 'Integrations: ' + ints.map(i => `${i.icon} ${esc(i.name)}${i.readonly ? ' (read-only)' : ''}`).join(', ') : 'No integrations'}</div></div></div>
-      <div class="folders">${a.folders.map((f, i) => `<div class="folder-row"><code>${esc(f.path)}</code>
-          <label class="small"><input type="checkbox" data-write="${i}"${f.write ? ' checked' : ''}> can edit (with approval)</label>
-          <button class="link" data-unlink="${i}">remove</button></div>`).join('') || '<div class="muted small">No folders linked</div>'}
-        <div class="folder-add"><input type="text" placeholder="/absolute/path/to/your/project" data-newfolder><button class="ghost" data-link>Link folder</button></div>
-      </div>
-      <label class="small"><input type="checkbox" data-commands${a.commands ? ' checked' : ''}> Can run shell commands (you approve each one)</label>
-      ${grants.length ? `<div class="grants small"><span class="muted">Always allowed:</span> ${grants.map(([k, v]) => `<span class="mini-chip">${esc(v.replace(/^edit:/, 'edit files in ').replace(/^mcp__([^_]+)__/, '$1 → '))} <button class="link" data-revoke="${esc(k)}|${esc(v)}">✕</button></span>`).join(' ')}</div>` : ''}
-      <div class="access-status small muted"></div>
-    </div>`;
-  }).join('');
-
-  body.innerHTML = `
-    <h2>Connections</h2>
-    <p class="muted small">Keys are stored only on this computer in <code>${esc(state.config.configDir)}</code> (owner-only file permissions). They're never shown again, never put in the company brain and never given to the AI. They're only used to connect.</p>
-    ${conns}${form}
-    <h2>What each specialist can access</h2>
-    <p class="muted small">Specialists can read linked folders. Editing files, running commands, changing things in integrations and opening new websites always ask you first, unless you choose "always". <code>.env</code>, keys and credential files are always blocked.</p>
-    ${access}`;
+  const grantCount = Object.values(d.grants).reduce((n, g) => n + (g.tools || []).length + (g.domains || []).length, 0);
+  const tabs = [['connections', 'Connections', d.integrations.length], ['access', 'Folders & commands', null], ['grants', 'Always allowed', grantCount]];
+  const tabBar = `<div class="tabs" role="tablist">${tabs.map(([id, label, n]) =>
+    `<button class="tab" role="tab" data-tab="${id}" aria-selected="${integ.tab === id}">${label}${n !== null ? ` <span class="count">${n}</span>` : ''}</button>`).join('')}</div>`;
+  const view = integ.tab === 'access' ? accessView(d) : integ.tab === 'grants' ? grantsView(d) : connectionsView(d);
+  body.innerHTML = tabBar + view;
 }
+
+function connectionsView(d) {
+  const rows = d.integrations.map(it => `
+    <div class="row" data-conn="${esc(it.id)}">
+      <span class="row-icon">${it.icon}</span>
+      <div class="row-main">
+        <div class="row-title">${esc(it.name)}
+          ${it.readonly ? '<span class="pill safe">Read-only</span>' : '<span class="pill write">Changes need approval</span>'}
+          <span class="pill">Key ending ${esc((it.secretHint || '').replace(/^•+/, '') || 'none')}</span></div>
+        <div>${it.roles.length ? rolePills(it.roles) : '<span class="muted small">No specialist can use this yet. Click Edit to choose who can.</span>'}</div>
+        <div class="test-result" data-test-out></div>
+      </div>
+      <div class="row-actions"><button class="ghost" data-act="test">Test</button><button class="ghost" data-act="edit">Edit</button><button class="ghost danger-text" data-act="remove">Remove</button></div>
+    </div>`).join('');
+  const form = integ.adding ? integrationForm(integ.adding) : '';
+  const adders = `<div class="add-grid">${Object.entries(d.types).map(([k, t]) => `
+    <button class="add-card" data-add="${k}"><span class="row-icon">${t.icon}</span><span><b>${esc(t.label)}</b><span class="muted">${esc(ADD_BLURB[k] || '')}</span></span></button>`).join('')}</div>`;
+  return `<p class="intro">Keys stay on this computer in <code>${esc(state.config.configDir)}</code>, readable only by you. Specialists never see them; they're only used to connect.</p>
+    ${d.integrations.length ? `<div class="list">${rows}</div>` : '<div class="list"><div class="empty-state">Nothing connected yet. Pick a service below.</div></div>'}
+    ${form || adders}`;
+}
+const ADD_BLURB = { github: 'Code, issues, pull requests', neon: 'Database projects and queries', vercel: 'Deployments and build logs', metricool: 'Social posts and analytics', resend: 'Emails, contacts, broadcasts', mcp: 'Any other MCP server' };
+
 function integrationForm({ type, existing }) {
   const t = integ.data.types[type];
   const e = existing || {};
-  return `<form class="card integ-form" data-type="${type}">
-    <h3>${t.icon} ${existing ? 'Edit' : 'Add'} ${esc(t.label)}</h3>
+  const selected = existing ? e.roles || [] : SUGGESTED[type] || [];
+  return `<form class="form-card integ-form" data-type="${type}">
+    <h3>${t.icon} ${existing ? 'Edit' : 'Connect'} ${esc(t.label)}</h3>
     <p class="muted small">${esc(t.help)}</p>
-    <label>Name<input name="name" value="${esc(e.name || t.label)}" maxlength="60"></label>
-    ${(t.fields || []).map(f => `<label>${esc(f.label)}<input name="${f.key}" value="${esc(e[f.key] || '')}"></label>`).join('')}
-    <label>${esc(t.secretLabel)}<input name="secret" type="password" autocomplete="off" placeholder="${existing ? 'leave empty to keep the current one' : ''}"></label>
-    ${t.supportsReadonly ? `<label class="inline"><input type="checkbox" name="readonly"${e.readonly !== false ? ' checked' : ''}> Read-only (recommended: agents can look but never change anything)</label>` : ''}
-    <div><div class="small muted">Which specialists may use it?</div>${roleChecks('roles', e.roles || [])}</div>
-    <div class="form-actions"><button type="button" class="ghost" data-cancel>Cancel</button><button class="primary">Save</button></div>
-    <div class="form-error small"></div>
+    <label class="field">Name<input name="name" value="${esc(e.name || t.label)}" maxlength="60"></label>
+    ${(t.fields || []).map(f => `<label class="field">${esc(f.label)}<input name="${f.key}" value="${esc(e[f.key] || '')}"></label>`).join('')}
+    <label class="field">${esc(t.secretLabel)}<input name="secret" type="password" autocomplete="off" placeholder="${existing ? 'Leave empty to keep the current key' : ''}"></label>
+    ${t.supportsReadonly ? `<label class="check"><input type="checkbox" name="readonly"${e.readonly !== false ? ' checked' : ''}> Read-only: specialists can look but the service refuses any change (recommended)</label>` : ''}
+    <div class="field">Who can use it${rolePicker(type, selected)}</div>
+    <div class="form-actions"><button type="button" class="ghost" data-cancel>Cancel</button><button class="primary">${existing ? 'Save changes' : 'Connect'}</button></div>
+    <div class="form-error" role="alert"></div>
   </form>`;
 }
+
+function accessView(d) {
+  const groups = groupedRoles();
+  return `<p class="intro">Linked folders can be read freely. Editing files and running commands ask you every time unless you choose "always". <code>.env</code> files, keys and credentials are always blocked.</p>
+    <div class="list">${Object.values(groups).flat().map(r => accessRow(r, d)).join('')}</div>`;
+}
+function accessRow(r, d) {
+  const a = d.access[r.id] || { folders: [], commands: false };
+  const ints = d.integrations.filter(it => it.roles.includes(r.id));
+  const summary = [
+    a.folders.length ? `<span class="pill">📁 ${a.folders.length} folder${a.folders.length > 1 ? 's' : ''}${a.folders.some(f => f.write) ? ', can edit' : ''}</span>` : '',
+    a.commands ? '<span class="pill write">⌨️ Commands</span>' : '',
+    ...ints.map(i => `<span class="pill">${i.icon} ${esc(i.name)}</span>`),
+  ].filter(Boolean).join('') || '<span class="muted small">Brain and web only</span>';
+  return `<details class="access-row" data-role-access="${r.id}" data-group="${esc(r.group)}"${integ.open.has(r.id) ? ' open' : ''}>
+    <summary><div class="row"><span class="row-icon">${r.icon}</span>
+      <div class="row-main"><div class="row-title">${esc(r.title)}</div><div class="access-summary">${summary}</div></div>
+      <span class="chev" aria-hidden="true">›</span></div></summary>
+    <div class="access-body">
+      <div class="sub-head">Folders</div>
+      ${a.folders.map((f, i) => `<div class="folder-row"><code title="${esc(f.path)}">${esc(f.path)}</code>
+          <label class="check small"><input type="checkbox" data-write="${i}"${f.write ? ' checked' : ''}> Can edit</label>
+          <button class="link" data-unlink="${i}">Remove</button></div>`).join('') || '<div class="muted small">No folders linked.</div>'}
+      <div class="folder-add"><input type="text" placeholder="Full path, e.g. C:\\Users\\you\\code\\my-app or /home/you/my-app" data-newfolder aria-label="Folder path for ${esc(r.title)}"><button class="ghost" data-link>Link folder</button></div>
+      <label class="check"><input type="checkbox" data-commands${a.commands ? ' checked' : ''}> Can run commands (you approve each one)</label>
+      <div class="sub-head">Services</div>
+      <div class="small">${ints.length ? ints.map(i => `${i.icon} ${esc(i.name)}${i.readonly ? ' (read-only)' : ''}`).join(', ') : '<span class="muted">None.</span>'} <button class="link" data-goto="connections">Change in Connections</button></div>
+      <div class="access-status" role="alert"></div>
+    </div>
+  </details>`;
+}
+
+function grantsView(d) {
+  const rows = [];
+  for (const r of state.roles) {
+    const g = d.grants[r.id] || {};
+    for (const v of g.tools || []) rows.push([r, 'tools', v]);
+    for (const v of g.domains || []) rows.push([r, 'domains', v]);
+  }
+  const label = (kind, v) => kind === 'domains' ? `Open ${v}` : v.startsWith('edit:') ? `Edit files in ${v.slice(5)}` : v.replace(/^mcp__(.+?)__/, '$1: ').replace(/_/g, ' ');
+  return `<p class="intro">Things you approved with "always". Remove one and that specialist will ask again next time.</p>
+    <div class="list">${rows.map(([r, kind, v]) => `
+      <div class="row" data-group="${esc(r.group)}"><span class="row-icon">${r.icon}</span>
+        <div class="row-main"><div class="row-title">${esc(label(kind, v))}</div><div class="muted small">${esc(r.title)}</div></div>
+        <div class="row-actions"><button class="ghost" data-revoke="${esc(r.id)}|${esc(kind)}|${esc(v)}">Remove</button></div></div>`).join('')
+      || '<div class="empty-state">Nothing is permanently allowed. Every sensitive action asks you first.</div>'}</div>`;
+}
+
 $('#integrationsBody').addEventListener('click', async e => {
-  const t = e.target;
-  if (t.dataset.add) { integ.adding = { type: t.dataset.add }; renderIntegrations(); $('.integ-form input[name=name]')?.focus(); return; }
+  const t = e.target.closest('button');
+  if (!t) return;
+  if (t.dataset.tab || t.dataset.goto) { integ.tab = t.dataset.tab || t.dataset.goto; integ.adding = null; renderIntegrations(); $('#integrationsBody').scrollTop = 0; return; }
+  const add = t.closest('[data-add]');
+  if (add) { integ.adding = { type: add.dataset.add }; renderIntegrations(); $('.integ-form input[name=name]')?.focus(); return; }
   if (t.matches('[data-cancel]')) { integ.adding = null; renderIntegrations(); return; }
-  const conn = t.closest('.conn');
+
+  // role picker controls
+  const picker = t.closest('[data-picker]');
+  if (picker && (t.dataset.pick || t.dataset.pickGroup)) {
+    const boxes = [...picker.querySelectorAll('input[name=roles]')];
+    if (t.dataset.pick === 'all') boxes.forEach(b => (b.checked = true));
+    else if (t.dataset.pick === 'none') boxes.forEach(b => (b.checked = false));
+    else if (t.dataset.pick === 'suggested') { const s = SUGGESTED[picker.dataset.type] || []; boxes.forEach(b => (b.checked = s.includes(b.value))); }
+    else {
+      const inGroup = boxes.filter(b => b.closest('.picker-group').dataset.group === t.dataset.pickGroup);
+      const allOn = inGroup.every(b => b.checked);
+      inGroup.forEach(b => (b.checked = !allOn));
+    }
+    updatePickerCount(picker);
+    return;
+  }
+
+  const conn = t.closest('[data-conn]');
   if (conn && t.dataset.act) {
-    const id = conn.dataset.id;
+    const id = conn.dataset.conn;
+    const it = integ.data.integrations.find(i => i.id === id);
     if (t.dataset.act === 'remove') {
-      if (!confirm('Remove this connection? Its key is deleted from this computer.')) return;
+      if (!confirm(`Disconnect ${it.name}? Its key is deleted from this computer.`)) return;
       await api(`/api/integrations/${id}`, { method: 'DELETE' });
-      integ.data = await api('/api/integrations'); renderIntegrations();
+      toast(`Disconnected ${it.name}`);
+      await reloadIntegrations();
     } else if (t.dataset.act === 'edit') {
-      const existing = integ.data.integrations.find(i => i.id === id);
-      integ.adding = { type: existing.type, existing };
+      integ.adding = { type: it.type, existing: it };
       renderIntegrations();
+      $('.integ-form')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
     } else if (t.dataset.act === 'test') {
-      const out = conn.querySelector('.test-result');
-      out.textContent = 'Testing…';
-      const r = await api(`/api/integrations/${id}/test`, { method: 'POST' });
-      out.textContent = (r.ok ? '✅ ' : '❌ ') + r.message;
+      const out = conn.querySelector('[data-test-out]');
+      out.className = 'test-result'; out.textContent = 'Testing…';
+      t.disabled = true;
+      try {
+        const r = await api(`/api/integrations/${id}/test`, { method: 'POST' });
+        out.className = 'test-result ' + (r.ok ? 'ok' : 'bad');
+        out.textContent = (r.ok ? '✓ ' : '✗ ') + r.message;
+      } finally { t.disabled = false; }
     }
     return;
   }
-  const card = t.closest('.access');
-  if (!card) return;
-  const role = card.dataset.role;
+
+  if (t.dataset.revoke) {
+    const [role, kind, ...v] = t.dataset.revoke.split('|');
+    await api(`/api/grants/${role}`, { method: 'DELETE', body: JSON.stringify({ kind, value: v.join('|') }) });
+    toast('Removed. They will ask next time.');
+    await reloadIntegrations();
+    return;
+  }
+
+  const row = t.closest('[data-role-access]');
+  if (!row) return;
+  const role = row.dataset.roleAccess;
   const a = structuredClone(integ.data.access[role]);
   if (t.matches('[data-link]')) {
-    const v = card.querySelector('[data-newfolder]').value.trim();
-    if (!v) return;
+    const v = row.querySelector('[data-newfolder]').value.trim();
+    if (!v) { row.querySelector('[data-newfolder]').focus(); return; }
     a.folders.push({ path: v, write: false });
   } else if (t.dataset.unlink !== undefined) {
     a.folders.splice(Number(t.dataset.unlink), 1);
-  } else if (t.dataset.revoke) {
-    const [kind, ...v] = t.dataset.revoke.split('|');
-    await api(`/api/grants/${role}`, { method: 'DELETE', body: JSON.stringify({ kind, value: v.join('|') }) });
-    integ.data = await api('/api/integrations'); renderIntegrations();
-    return;
   } else return;
-  await saveAccess(role, a, card);
+  await saveAccess(role, a, row);
 });
+$('#integrationsBody').addEventListener('toggle', e => {
+  const row = e.target.closest?.('[data-role-access]');
+  if (row) row.open ? integ.open.add(row.dataset.roleAccess) : integ.open.delete(row.dataset.roleAccess);
+}, true);
 $('#integrationsBody').addEventListener('change', async e => {
-  const card = e.target.closest('.access');
-  if (!card) return;
-  const role = card.dataset.role;
+  const picker = e.target.closest('[data-picker]');
+  if (picker) { updatePickerCount(picker); return; }
+  const row = e.target.closest('[data-role-access]');
+  if (!row) return;
+  const role = row.dataset.roleAccess;
   const a = structuredClone(integ.data.access[role]);
   if (e.target.dataset.write !== undefined) a.folders[Number(e.target.dataset.write)].write = e.target.checked;
   else if (e.target.matches('[data-commands]')) a.commands = e.target.checked;
   else return;
-  await saveAccess(role, a, card);
+  await saveAccess(role, a, row);
 });
 $('#integrationsBody').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-newfolder]')) { e.preventDefault(); e.target.nextElementSibling.click(); } });
-async function saveAccess(role, a, card) {
+async function saveAccess(role, a, row) {
   try {
     integ.data.access[role] = await api(`/api/access/${role}`, { method: 'PUT', body: JSON.stringify(a) });
+    integ.open.add(role);
     renderIntegrations();
+    toast(`Saved access for ${state.byId[role].title}`);
   } catch (err) {
-    card.querySelector('.access-status').textContent = '❌ ' + err.message;
+    row.querySelector('.access-status').textContent = err.message;
   }
 }
 $('#integrationsBody').addEventListener('submit', async e => {
@@ -614,14 +752,22 @@ $('#integrationsBody').addEventListener('submit', async e => {
     readonly: fd.get('readonly') === 'on', roles: fd.getAll('roles'),
     ...Object.fromEntries((integ.data.types[f.dataset.type].fields || []).map(x => [x.key, fd.get(x.key)])),
   };
+  const btn = f.querySelector('.primary');
+  btn.disabled = true;
   try {
-    await api('/api/integrations', { method: 'POST', body: JSON.stringify(body) });
+    const { id } = await api('/api/integrations', { method: 'POST', body: JSON.stringify(body) });
+    const wasEdit = Boolean(integ.adding?.existing);
     integ.adding = null;
-    integ.data = await api('/api/integrations');
-    renderIntegrations();
-  } catch (err) { f.querySelector('.form-error').textContent = '❌ ' + err.message; }
+    await reloadIntegrations();
+    toast(wasEdit ? `Saved ${body.name}` : `Connected ${body.name}`);
+    const row = document.querySelector(`[data-conn="${CSS.escape(id)}"]`);
+    row?.querySelector('[data-act="test"]')?.click();
+  } catch (err) {
+    f.querySelector('.form-error').textContent = err.message;
+    btn.disabled = false;
+  }
 });
-$('#integrationsBtn').addEventListener('click', openIntegrations);
+$('#integrationsBtn').addEventListener('click', () => openIntegrations());
 $('#backBtn2').addEventListener('click', () => selectRole(state.current));
 
 (async function init() {

@@ -6,13 +6,13 @@
   <meta name="crew-token" content="__CREW_TOKEN__">
   <title>solo-crew</title>
   <link rel="stylesheet" href="/style.css">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧭</text></svg>">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='2' y='4' width='8' height='24' rx='4' fill='%236b54d6'/><circle cx='17' cy='9' r='5' fill='%231d73b8'/><circle cx='27' cy='9' r='5' fill='%230e7c6f'/><circle cx='17' cy='23' r='5' fill='%23b83a73'/><circle cx='27' cy='23' r='5' fill='%235a7f1e'/></svg>">
 </head>
 <body>
   <aside id="sidebar">
     <div class="brand">
-      <span class="logo">solo<b>crew</b></span>
-      <span class="sub">your one-person company</span>
+      <span class="mark" aria-hidden="true"><i data-group="Lead"></i><i data-group="Product"></i><i data-group="Engineering"></i><i data-group="Growth"></i><i data-group="Business"></i></span>
+      <span class="logo">solo-crew<span class="sub">your one-person company</span></span>
     </div>
     <nav id="roles" aria-label="Specialists"></nav>
     <div class="side-foot">
@@ -29,29 +29,34 @@
       <header class="chat-head">
         <button id="menuBtn" class="ghost icon-btn" aria-label="Show specialists">☰</button>
         <div class="who">
-          <span id="roleIcon" class="role-icon"></span>
+          <span id="roleIcon" class="head-avatar"></span>
           <div>
             <h1 id="roleTitle"></h1>
             <p id="roleTagline" class="muted small"></p>
           </div>
         </div>
-        <button id="newChatBtn" class="ghost" title="Archive this conversation and start fresh">New chat</button>
+        <button id="newChatBtn" class="ghost" title="Archive this conversation and start fresh" aria-label="New chat">＋<span class="hide-mobile">New chat</span></button>
       </header>
 
       <div id="messages" aria-live="polite"></div>
 
-      <form id="composer">
-        <textarea id="input" rows="1" placeholder="Message…" autocomplete="off"></textarea>
-        <button id="sendBtn" type="submit" class="primary">Send</button>
-      </form>
-      <div id="hints" class="hints"></div>
+      <div class="composer-wrap">
+        <form id="composer">
+          <textarea id="input" rows="1" placeholder="Message…" autocomplete="off" aria-label="Message"></textarea>
+          <button id="sendBtn" type="submit" class="primary">Send</button>
+        </form>
+        <div class="composer-meta">
+          <div id="hints" class="hints"></div>
+          <span class="kbd-hint">Enter sends, Shift+Enter adds a line, @ mentions a colleague</span>
+        </div>
+      </div>
     </section>
 
     <section id="brainView" hidden>
       <header class="chat-head">
         <button id="menuBtn2" class="ghost icon-btn" aria-label="Show specialists">☰</button>
         <div class="who">
-          <span class="role-icon">🧠</span>
+          <span class="head-avatar">🧠</span>
           <div>
             <h1>Company brain</h1>
             <p id="brainPath" class="muted small"></p>
@@ -75,7 +80,7 @@
       <header class="chat-head">
         <button id="menuBtn3" class="ghost icon-btn" aria-label="Show specialists">☰</button>
         <div class="who">
-          <span class="role-icon">🔌</span>
+          <span class="head-avatar">🔌</span>
           <div>
             <h1>Integrations &amp; access</h1>
             <p class="muted small">What each specialist can see and do. Everything else is blocked.</p>
@@ -87,6 +92,7 @@
     </section>
   </main>
 
+ <div id="toasts" aria-live="polite"></div>
   <div id="approvalModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="approvalTitle"></div>
 
   <script src="/markdown.js"></script>

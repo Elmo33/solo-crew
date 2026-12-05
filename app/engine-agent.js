@@ -156,15 +156,35 @@ class AgentCrew {
     ] });
   }
 
+  // What each specialist can reach, from the founder's Integrations & access
+  // settings. Never includes secrets: only names, folders and modes.
+  accessLine(roleId) {
+    const a = this.config.roleAccess(roleId);
+    const ints = this.integrationsFor(roleId);
+    const parts = [];
+    if (a.folders.length) parts.push(`folders: ${a.folders.map(f => `${f.path}${f.write ? ' (can edit)' : ' (read-only)'}`).join(', ')}`);
+    if (a.commands) parts.push('can run commands (with approval)');
+    if (ints.length) parts.push(`services: ${ints.map(i => `${i.id}${i.readonly ? ' (read-only)' : ''}`).join(', ')}`);
+    return parts.length ? parts.join('; ') : 'brain and web only';
+  }
+
+  teamSection(roleId) {
+    const lines = Object.values(this.roles).filter(r => r.id !== roleId)
+      .map(r => `- \`${r.id}\` (${r.title}): ${r.tagline}. Access: ${this.accessLine(r.id)}`);
+    const intro = roleId === 'chief-of-staff'
+      ? `## Your team and what each can access\nThis is the live setup from the founder's "Integrations & access" page in solo-crew. Trust it rather than guessing or testing. You can't change it yourself: when someone lacks access they need, tell the founder exactly what to change there (which folder or service, for which role, read-only or not). Recommend the least access that does the job.\n\nYou: ${this.accessLine(roleId)}`
+      : '## Your colleagues and what they can access\nConsult the colleague who has the access a question needs.';
+    return `${intro}\n${lines.join('\n')}`;
+  }
+
   systemPromptFor(roleId, { consult, access, integrations, workspace }) {
     const role = this.roles[roleId];
-    const team = Object.values(this.roles).filter(r => r.id !== roleId).map(r => `- \`${r.id}\` (${r.title}): ${r.tagline}`).join('\n');
     const parts = [
       role.prompt,
       consult ? CONSULT_PROTOCOL + '\nYou have read-only access during a consult.' : AGENT_PROTOCOL,
       accessSummary({ access, integrations, workspace }),
       SECURITY_RULES,
-      consult ? '' : `## Your colleagues\n${team}`,
+      consult ? '' : this.teamSection(roleId),
       brainContext(this.brain, roleId, this.roles),
       `Today is ${new Date().toISOString().slice(0, 10)}.`,
     ].filter(Boolean).join('\n\n');
