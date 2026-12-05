@@ -59,9 +59,13 @@ $('#roles').addEventListener('click', e => {
 });
 
 // --------------------------------------------------------------- chat
+const drafts = {}; // unsent text per role
 async function selectRole(id) {
   if (!(await confirmLeaveBrain())) return;
+  if (state.current) drafts[state.current] = $('#input').value;
   state.current = id;
+  $('#input').value = drafts[id] || '';
+  autosize();
   localStorage.setItem('crew.role', id);
   showView('chat');
   document.body.classList.remove('nav-open');
@@ -246,6 +250,9 @@ async function send(text) {
     state.sending.delete(roleId);
     delete pending[roleId];
   }
+  // If you're looking at a colleague who was just consulted, show the new exchange.
+  const consulted = (finalMsg.events || []).some(ev => ev.type === 'consult_end' && ev.to === state.current);
+  if (state.current !== roleId && consulted && !state.sending.has(state.current)) selectRole(state.current);
   if (state.current === roleId) {
     $('#pending')?.remove();
     const el = messageEl(finalMsg);

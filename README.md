@@ -153,7 +153,7 @@ The code is small on purpose: `app/server.js` (HTTP and SSE), `app/agents.js` (p
 
 ## Roadmap
 
-- Token streaming and a stop button
+- Token-by-token streaming (today you see live progress: consults, handoffs, saves)
 - File and image uploads (attach a contract for Legal, a screenshot for the Designer)
 - "Meeting" mode: put one question to several specialists and get a joint recommendation
 - Optional read-only access to a local repo for the Engineer, Architect and QA
