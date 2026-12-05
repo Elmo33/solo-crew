@@ -132,6 +132,17 @@ async function testIntegration(it) {
     return d.org ? 'Key works (organization key)' : `Key works: ${d.projects.length ? d.projects.map(p => p.name).join(', ') : 'no projects yet'}`;
   }
   if (it.type === 'vercel') return testVercel(it.secret, it.teamId);
+  if (it.type === 'resend') {
+    const r = await fetch('https://api.resend.com/domains', { headers: bearer });
+    if (r.status === 401 || r.status === 403) {
+      const t = await r.text();
+      if (/restricted/i.test(t)) return 'Key works (sending-only key: agents can send, not browse your account)';
+      throw new Error(`${r.status}: ${t.slice(0, 200)}`);
+    }
+    if (!r.ok) throw new Error(`${r.status}: ${(await r.text()).slice(0, 200)}`);
+    const d = await r.json();
+    return `Key works: ${(d.data || []).map(x => x.name).join(', ') || 'no domains yet'}`;
+  }
   return 'Saved. The connection is checked the first time an agent uses it.';
 }
 

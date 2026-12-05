@@ -69,6 +69,8 @@ Specialists run on the **Claude Agent SDK**, the engine behind Claude Code. Each
 | 🐙 | GitHub: read code, issues and PRs; create issues or PRs | reads no; writes **yes** (or read-only mode) |
 | 🟢 | Neon: inspect schema, run queries, manage branches | reads no; writes **yes** (or read-only mode) |
 | ▲ | Vercel: projects, deployments, build logs (read-only) | no |
+| 📅 | Metricool: social analytics; schedule or edit posts | reads no; scheduling **yes** |
+| ✉️ | Resend: domains, contacts, broadcasts; send emails | reads no; sending **yes** |
 | 🔌 | Any other remote MCP server | reads no; writes **yes** |
 | 🌐 | Search the web / open a page | search no; new site **yes** (once) |
 
@@ -83,7 +85,9 @@ When an agent needs approval, you get a card showing exactly what it wants to do
 | GitHub | [Fine-grained personal access token](https://github.com/settings/personal-access-tokens) | Limit it to the repos you want; read-only permissions are safest |
 | Neon | API key (Neon Console → Account settings → API keys) | Keep "read-only" ticked unless you want agents to change databases |
 | Vercel | [Access token](https://vercel.com/account/tokens) scoped to your team | Read-only by design: Vercel's own MCP server only accepts allow-listed apps, so solo-crew uses Vercel's REST API |
-| Anything else | URL of a remote MCP server (+ token) | https only |
+| Metricool | API key (Metricool → Account settings → API) | Key access needs Metricool's Advanced plan |
+| Resend | [API key](https://resend.com/api-keys) | A "Sending access" key limited to your domain is safest |
+| Anything else | URL of a remote MCP server (+ token, any header name) | https only |
 
 ## Other AI providers
 

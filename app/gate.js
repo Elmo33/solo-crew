@@ -25,7 +25,10 @@ const ALWAYS_OK = new Set(['TodoWrite', 'WebSearch']);
 
 // MCP tool names that only read. Anything else from an integration that isn't
 // in read-only mode needs the founder's approval.
-const READ_VERB = /^(get|list|search|find|describe|read|fetch|count|show|view|inspect|explain|lookup|check|aggregate|query_logs|compare|download)([_-]|$)/i;
+const READ_VERBS = 'get|list|search|find|describe|read|fetch|count|show|view|inspect|explain|lookup|check|aggregate|query_logs|compare|download';
+const READ_VERB_SNAKE = new RegExp(`^(${READ_VERBS})([_-]|$)`, 'i');      // list_issues, get-file
+const READ_VERB_CAMEL = new RegExp(`^(${READ_VERBS})[A-Z]`);               // getScheduledPosts
+const READ_VERB = { test: name => READ_VERB_SNAKE.test(name) || READ_VERB_CAMEL.test(name) };
 
 function isPrivateHost(h) {
   h = h.replace(/^\[|\]$/g, '');

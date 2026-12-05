@@ -30,10 +30,20 @@ const INTEGRATION_TYPES = {
     fields: [{ key: 'teamId', label: 'Team ID (optional)' }],
     supportsReadonly: false, alwaysReadonly: true,
   },
+  metricool: {
+    label: 'Metricool', icon: '📅', secretLabel: 'Metricool API key',
+    help: 'Social media: analytics, scheduling posts, competitors. Find the key in Metricool → Account settings → API. Key access requires Metricool\'s Advanced plan. Scheduling or publishing a post always asks you first.',
+    supportsReadonly: false,
+  },
+  resend: {
+    label: 'Resend', icon: '✉️', secretLabel: 'Resend API key (re_…)',
+    help: 'Email: domains, contacts, broadcasts, sent emails. Create a key at resend.com/api-keys. A "Sending access" key limited to your domain is safest. Sending any email always asks you first.',
+    supportsReadonly: false,
+  },
   mcp: {
     label: 'Custom MCP server', icon: '🔌', secretLabel: 'Bearer token (optional)',
     help: 'Any remote MCP server over HTTPS. The token is sent as "Authorization: Bearer …".',
-    fields: [{ key: 'url', label: 'Server URL (https://…)' }],
+    fields: [{ key: 'url', label: 'Server URL (https://…)' }, { key: 'headerName', label: 'Auth header name (optional, default: Authorization: Bearer)' }],
     supportsReadonly: false,
   },
 };
@@ -72,7 +82,7 @@ class Config {
     // Never return secrets: only a masked hint.
     return Object.entries(this.data.integrations).map(([id, it]) => ({
       id, type: it.type, name: it.name, readonly: Boolean(it.readonly),
-      url: it.url, teamId: it.teamId, roles: it.roles || [],
+      url: it.url, teamId: it.teamId, headerName: it.headerName, roles: it.roles || [],
       secretHint: it.secret ? `••••${String(it.secret).slice(-4)}` : null,
       icon: INTEGRATION_TYPES[it.type]?.icon || '🔌',
       label: INTEGRATION_TYPES[it.type]?.label || it.type,
@@ -104,6 +114,9 @@ class Config {
       const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
       if (u.protocol !== 'https:' && !(local && u.protocol === 'http:')) throw new Error('Server URL must use https:// (http:// only for localhost)');
       it.url = u.toString();
+      const hn = String(input.headerName ?? it.headerName ?? '').trim();
+      if (hn && !/^[A-Za-z0-9-]{1,64}$/.test(hn)) throw new Error('Header name may only contain letters, digits and dashes');
+      it.headerName = hn || undefined;
     }
     if (type === 'vercel') it.teamId = String(input.teamId ?? it.teamId ?? '').trim() || undefined;
     if (Array.isArray(input.roles)) it.roles = input.roles.map(String);

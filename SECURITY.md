@@ -18,9 +18,9 @@ solo-crew gives AI agents access to your code, your cloud accounts and your comp
 | Your project folders | **none** | Integrations & access → link a folder, optionally "can edit" |
 | Editing files in a linked folder | asks every time | "Always let this role edit files in X" on the approval card |
 | Shell commands | **off** | Turn on per role. Each command still needs approval, and there's no "always" option. |
-| GitHub, Neon, Vercel, custom MCP | **none** | Add the connection and tick which specialists may use it |
+| GitHub, Neon, Vercel, Metricool, Resend, custom MCP | **none** | Add the connection and tick which specialists may use it |
 | Reading from an integration | allowed for the roles you ticked | n/a |
-| Writing to an integration (create PR, run SQL, …) | asks | Read-only mode makes the service itself refuse writes (recommended) |
+| Writing to an integration (create PR, run SQL, schedule a post, send an email, …) | asks | Read-only mode makes the service itself refuse writes (recommended) |
 | Web search | allowed | n/a |
 | Opening a web page | asks once per site | "Always allow this role to open X" |
 | Local or private-network addresses (`localhost`, `192.168.*`, cloud metadata) | **always blocked** for web fetches | n/a |
@@ -40,7 +40,7 @@ Commands that look like they read secrets (`cat .env`, `printenv`, `$API_TOKEN`)
 
 - **Integration keys:** `~/.config/solo-crew/config.json` (on Windows, `%APPDATA%\solo-crew`). The folder is `0700` and the file is `0600`. It is never inside the company brain, so syncing or sharing the brain doesn't leak keys. The API only ever returns the last 4 characters.
 - **The agent process** (Claude Code via the Agent SDK) starts with a minimal environment: `PATH`, `HOME`, locale, proxy settings and your Anthropic key or Claude login. Your shell's other variables (`GITHUB_TOKEN`, `AWS_*`, …) are not passed through, so commands the agent runs can't see them either.
-- Keys are sent only to the service they belong to: GitHub to `api.githubcopilot.com`, Neon to `mcp.neon.tech`, Vercel to `api.vercel.com`, and custom MCP servers to the URL you entered (https required).
+- Keys are sent only to the service they belong to: GitHub to `api.githubcopilot.com`, Neon to `mcp.neon.tech`, Vercel to `api.vercel.com`, Metricool to `ai.metricool.com`, Resend to `mcp.resend.com`, and custom MCP servers to the URL you entered (https required).
 
 ## Why Claude Code's own settings are ignored
 

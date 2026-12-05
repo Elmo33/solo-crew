@@ -87,6 +87,14 @@ test('integrations: off-role denied, reads allowed, writes ask, read-only mode a
   assert.strictEqual(decide('mcp__github__create_pull_request', {}, c).decision, 'ask');
   assert.strictEqual(decide('mcp__github__merge_pull_request', {}, c).decision, 'ask');
   assert.strictEqual(decide('mcp__neon__run_sql', {}, c).decision, 'allow'); // server enforces read-only
+  const social = ctx({ integrations: { metricool: { readonly: false, label: 'Metricool' }, resend: { readonly: false, label: 'Resend' } } });
+  assert.strictEqual(decide('mcp__metricool__getScheduledPosts', {}, social).decision, 'allow');
+  assert.strictEqual(decide('mcp__metricool__getAnalyticsDataByMetrics', {}, social).decision, 'allow');
+  assert.strictEqual(decide('mcp__metricool__createScheduledPost', {}, social).decision, 'ask');
+  assert.strictEqual(decide('mcp__metricool__updateScheduledPost', {}, social).decision, 'ask');
+  assert.strictEqual(decide('mcp__resend__send-email', {}, social).decision, 'ask');
+  assert.strictEqual(decide('mcp__resend__list-domains', {}, social).decision, 'allow');
+  assert.strictEqual(decide('mcp__metricool__getaway', {}, social).decision, 'ask'); // "getaway" is not a read verb + word
   assert.strictEqual(decide('mcp__stripe__list_charges', {}, c).decision, 'deny');
   assert.strictEqual(decide('mcp__github__create_pull_request', {}, ctx({ consult: true })).decision, 'deny');
   const g = ctx(); g.grants.tools.push('mcp__github__create_pull_request');
@@ -129,6 +137,9 @@ test('config: secrets file is private, secrets never listed, reserved ids avoide
   assert.strictEqual(cfg.upsertIntegration({ type: 'mcp', name: 'crew', url: 'https://x.example/mcp' }), 'crew-1');
   assert.throws(() => cfg.upsertIntegration({ type: 'mcp', name: 'x', url: 'http://evil.example/mcp' }), /https/);
   assert.throws(() => cfg.upsertIntegration({ type: 'neon', name: 'n' }), /required/);
+  assert.strictEqual(cfg.upsertIntegration({ type: 'metricool', secret: 'mc_key', roles: ['marketing'] }), 'metricool');
+  assert.strictEqual(cfg.upsertIntegration({ type: 'resend', secret: 're_key', roles: ['support'] }), 'resend');
+  assert.throws(() => cfg.upsertIntegration({ type: 'mcp', name: 'h', url: 'https://x.example', headerName: 'Bad Header:' }), /Header name/);
 });
 
 test('config: dangerous folders cannot be linked', () => {

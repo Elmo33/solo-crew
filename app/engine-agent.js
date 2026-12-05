@@ -118,8 +118,14 @@ class AgentCrew {
         servers[it.id] = { type: 'http', url: 'https://api.githubcopilot.com/mcp/', headers: { ...auth, ...(it.readonly ? { 'X-MCP-Readonly': 'true' } : {}) } };
       } else if (it.type === 'neon') {
         servers[it.id] = { type: 'http', url: `https://mcp.neon.tech/mcp${it.readonly ? '?readonly=true' : ''}`, headers: auth };
+      } else if (it.type === 'metricool') {
+        servers[it.id] = { type: 'http', url: 'https://ai.metricool.com/mcp', headers: { 'X-Mc-Auth': it.secret } };
+      } else if (it.type === 'resend') {
+        servers[it.id] = { type: 'http', url: 'https://mcp.resend.com/mcp', headers: auth };
       } else if (it.type === 'mcp') {
-        servers[it.id] = { type: 'http', url: it.url, headers: auth };
+        const headers = !it.secret ? {} : it.headerName && it.headerName.toLowerCase() !== 'authorization'
+          ? { [it.headerName]: it.secret } : auth;
+        servers[it.id] = { type: 'http', url: it.url, headers };
       } else if (it.type === 'vercel' && !servers.vercel_builtin) {
         servers.vercel_builtin = sdk.createSdkMcpServer({ name: 'vercel_builtin', version: '1.0.0', tools: vercelTools({ tool: sdk.tool, z: sdk.z, token: it.secret, teamId: it.teamId }) });
       }
