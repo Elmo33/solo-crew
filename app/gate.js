@@ -4,6 +4,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { checkScope } = require('./scope');
 
 // Files agents may never read or write, even inside a linked folder.
 const SECRET_PATTERNS = [
@@ -53,7 +54,7 @@ function realish(p) {
   }
 }
 
-const inside = (p, root) => p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+const inside = (p, root) => Boolean(root) && (p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep));
 
 function filePathOf(tool, input, cwd) {
   const raw = input.file_path ?? input.notebook_path ?? input.path ?? (tool === 'Glob' || tool === 'Grep' || tool === 'LS' ? cwd : undefined);
@@ -66,22 +67,39 @@ function short(s, n = 140) { s = String(s ?? ''); return s.length > n ? s.slice(
 /**
  * ctx = {
  *   role, consult,                 // consult = read-only colleague call
+ *   project: { id, name },         // active project (shown on approval cards)
  *   cwd, workspace,                // role scratch folder (always writable, no approval)
  *   folders: [{ path, write }],    // linked project folders
- *   brainRoot, configDir,
+ *   brainRoot,                     // this project's brain: ~/.solo-crew/projects/<id>
+ *   meRoot,                        // ~/.solo-crew/me (read-only)
+ *   dataRoot,                      // ~/.solo-crew (everything else in it is off limits)
+ *   configDir,
  *   commands,                      // may this role run shell commands (with approval)?
- *   integrations: { id: { readonly } },
+ *   integrations: { id: { type, readonly, label, scope } },
  *   grants: { tools: [], domains: [] },
  * }
  */
 function decide(tool, input = {}, ctx) {
-  // solo-crew's own tools validate their inputs themselves.
+  const d = decideInner(tool, input, ctx);
+  if (d.decision === 'ask' && ctx.project) {
+    d.project = { id: ctx.project.id, name: ctx.project.name };
+    d.summary = `[${ctx.project.name || ctx.project.id}] ${d.summary}`;
+  }
+  return d;
+}
+
+function decideInner(tool, input, ctx) {
+  // solo-crew's own tools validate their inputs themselves (and only see the
+  // active project's brain plus me/).
   if (tool.startsWith('mcp__crew__')) {
     if (ctx.consult && !['mcp__crew__read_brain_file', 'mcp__crew__search_brain', 'mcp__crew__search_law', 'mcp__crew__read_law'].includes(tool)) return { decision: 'deny', reason: 'consulted colleagues are read-only' };
     return { decision: 'allow' };
   }
   if (tool.startsWith('mcp__vercel_builtin__')) {
-    return ctx.integrations.__vercel ? { decision: 'allow' } : { decision: 'deny', reason: 'Vercel is not enabled for this role' };
+    const v = ctx.integrations.__vercel;
+    if (!v) return { decision: 'deny', reason: 'Vercel is not enabled for this role' };
+    const why = checkScope({ type: 'vercel', ...v }, tool.slice('mcp__vercel_builtin__'.length), input);
+    return why ? { decision: 'deny', reason: why } : { decision: 'allow' };
   }
   if (ALWAYS_OK.has(tool)) return { decision: 'allow' };
 
@@ -98,6 +116,13 @@ function decide(tool, input = {}, ctx) {
       const why = ctx.brainReadPolicy ? ctx.brainReadPolicy(p) : null;
       return why ? { decision: 'deny', reason: why } : { decision: 'allow' };
     }
+    if (inside(p, ctx.meRoot)) {
+      if (writing) return { decision: 'deny', reason: 'your profile and private list are read-only for agents' };
+      return { decision: 'allow' };
+    }
+    // Everything else under ~/.solo-crew: other projects, backups, .history of
+    // other projects, WHERE.md. Never through normal file tools.
+    if (inside(p, ctx.dataRoot)) return { decision: 'deny', reason: 'that is solo-crew data outside this project; agents only see the active project' };
     const folder = ctx.folders.find(f => inside(p, f.path));
     if (!folder) return { decision: 'deny', reason: `"${short(p, 80)}" is outside the folders linked to this role` };
     if (!writing) return { decision: 'allow' };
@@ -120,11 +145,13 @@ function decide(tool, input = {}, ctx) {
     const cmd = String(input.command || '');
     const touchesLocal = /\b(localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?)\b|crew-token|\/api\/approvals/i.test(cmd);
     const touchesSecrets = SECRET_PATTERNS.some(re => cmd.split(/\s+/).some(w => re.test(w))) || /\b(printenv|env)\b|\$\{?[A-Z_]*(TOKEN|KEY|SECRET|PASSWORD)/.test(cmd);
+    const touchesData = /\.solo-crew\b/i.test(cmd);
     return {
-      decision: 'ask', risk: touchesSecrets || touchesLocal ? 'danger' : 'command',
+      decision: 'ask', risk: touchesSecrets || touchesLocal || touchesData ? 'danger' : 'command',
       summary: input.description ? short(input.description) : 'Run a command',
       detail: cmd,
       warning: touchesSecrets ? 'This command may read secrets or credentials.'
+        : touchesData ? 'This command touches solo-crew\'s own data folder (other projects, your private list). Only allow it if you expected that.'
         : touchesLocal ? 'This command talks to services on your computer (possibly solo-crew itself). Only allow it if you expected that.' : null,
     };
   }
@@ -150,6 +177,9 @@ function decide(tool, input = {}, ctx) {
     const [, server, name] = m;
     const it = ctx.integrations[server];
     if (!it) return { decision: 'deny', reason: `the ${server} integration is not enabled for this role` };
+    // Resource scope first: even read-only calls must stay inside this project.
+    const outOfScope = checkScope(it, name, input);
+    if (outOfScope) return { decision: 'deny', reason: outOfScope };
     if (it.readonly || READ_VERB.test(name)) return { decision: 'allow' };
     if (ctx.consult) return { decision: 'deny', reason: 'consulted colleagues are read-only' };
     if (ctx.grants.tools.includes(tool)) return { decision: 'allow' };

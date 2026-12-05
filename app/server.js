@@ -33,7 +33,8 @@ const crypto = require('crypto');
 const { Brain } = require('./brain');
 const { Crew } = require('./agents');
 const { createProvider } = require('./providers');
-const { Config, INTEGRATION_TYPES, newToken } = require('./config');
+const { Config, INTEGRATION_TYPES, newToken, validateFolder } = require('./config');
+const { Projects, migrate, needsMigration } = require('./projects');
 const { Approvals } = require('./approvals');
 const { testVercel } = require('./vercel-tools');
 const attachments = require('./attachments');
@@ -47,19 +48,58 @@ const HOME = path.resolve((process.env.CREW_HOME || path.join(os.homedir(), '.so
 const PORT = Number(process.env.CREW_PORT || 4747);
 const HOST = process.env.CREW_HOST || '127.0.0.1';
 
-const brain = new Brain(HOME, path.join(ROOT, 'templates', 'company'));
-const lawPack = require('./agents').lawPackFor(brain);
-const seeded = brain.seed();
-const roles = {}; // the live team, filled by team.apply() below
-const config = new Config();
-const approvals = new Approvals({ onEvent: ev => broadcast(ev) });
-const memory = new Memory(brain);
-const memoryCreated = memory.init(); // only creates missing files; never changes existing ones
+const TEMPLATES_DIR = path.join(ROOT, 'templates', 'company');
 const { Team } = require('./team');
-const team = new Team({ agentsDir: path.join(ROOT, 'agents'), brain, config });
-team.apply(roles);
-const usage = new Usage(config);
-const business = new Business(brain, memory);
+
+// HOME (~/.solo-crew) holds me/ (shared by every project) and projects/<id>/.
+// Secrets stay in the config dir. See projects.js and WHERE.md.
+const config = new Config(undefined, { dataRoot: HOME });
+
+// First launch of the projects version: move the single brain into
+// projects/<id>/ (backup first; a failure leaves the old layout untouched).
+let migration = null;
+if (needsMigration(HOME)) {
+  try {
+    migration = migrate(HOME, { config, log: msg => console.log(`  ${msg}`) });
+  } catch (e) {
+    console.error(`\n  ⚠ Could not move your data to the new project layout. Nothing was changed.\n    ${e.message}\n`);
+    process.exit(1);
+  }
+}
+const projects = new Projects(HOME);
+if (!projects.list().length) projects.create({ name: process.argv.includes('--demo') ? 'Demo' : 'My company' });
+// Automations used to be one list for the whole install: they belong to the migrated project.
+if (migration?.id) {
+  for (const [from, to] of [['automations.json', `automations-${migration.id}.json`], ['automation-runs.jsonl', `automation-runs-${migration.id}.jsonl`]]) {
+    const a = path.join(config.dir, from), b = path.join(config.dir, to);
+    if (fs.existsSync(a) && !fs.existsSync(b)) fs.renameSync(a, b);
+  }
+}
+
+// `solo-crew <path>` opens the project whose linked folder contains that path.
+const launchArg = process.argv.slice(2).find(a => !a.startsWith('--'));
+const launchPath = launchArg ? path.resolve(launchArg) : null;
+const launchMatch = launchPath ? projects.forPath(launchPath) : null;
+const usable = p => (p && !p.archived ? p : null);
+
+const approvals = new Approvals({ onEvent: ev => broadcast(ev) });
+const usage = new Usage(config); // budget and models are for the whole install
+const roles = {}; // the live team, filled by team.apply() in openProject()
+
+// Everything below belongs to the active project and is rebuilt on a switch.
+let project, pconfig, brain, lawPack, seeded, memory, memoryCreated, team, business, crew, capture, automations;
+let automationsOn = false;
+
+// Team choice per project; falls back to the install-wide choice of older versions.
+function teamStore(id) {
+  return {
+    data: {
+      get team() { return config.project(id).team ?? config.data.team; },
+      set team(v) { config.project(id).team = v; },
+    },
+    save: () => config.save(),
+  };
+}
 
 // ---- live events for every open window (approvals, alerts, automation runs)
 const listeners = new Set();
@@ -86,29 +126,57 @@ function notify({ role, title, message = '', urgent = false }) {
 // default for Claude. 'api' is the plain chat engine for other providers.
 const providerKind = (process.env.CREW_PROVIDER || (process.env.OPENAI_API_KEY && !process.env.ANTHROPIC_API_KEY ? 'openai' : 'anthropic')).toLowerCase();
 const ENGINE = (process.env.CREW_ENGINE || (providerKind === 'anthropic' ? 'agent' : 'api')).toLowerCase();
-let provider, crew;
-if (ENGINE === 'agent') {
-  const { AgentCrew } = require('./engine-agent');
-  crew = new AgentCrew({ roles, brain, config, approvals, memory, usage, model: process.env.CREW_MODEL || undefined });
-  crew.team = team;
-  provider = {
+const provider = ENGINE === 'agent'
+  ? {
     name: 'claude-agent', model: process.env.CREW_MODEL || 'Claude Code default', configured: true,
     auth: process.env.ANTHROPIC_API_KEY ? 'API key' : 'your Claude login (run `claude` → /login once)',
-  };
-} else {
-  provider = createProvider({ ...process.env, CREW_PROVIDER: providerKind });
-  crew = new Crew({ roles, brain, provider, memory });
-  crew.team = team;
-}
-crew.notify = notify;
-const capture = new Capture({
-  memory,
-  model: ENGINE === 'agent' ? sdkModel(undefined, cost => usage.record({ role: 'memory', kind: 'capture', cost })) : providerModel(provider),
-  enabled: !/^(0|false|off|no)$/i.test(process.env.CREW_AUTO_CAPTURE || '') && provider.name !== 'mock',
-  log: msg => console.log(msg),
-});
+  }
+  : createProvider({ ...process.env, CREW_PROVIDER: providerKind });
+const captureModel = ENGINE === 'agent' ? sdkModel(undefined, cost => usage.record({ role: 'memory', kind: 'capture', cost })) : providerModel(provider);
 const roleIds = () => Object.keys(roles);
-const automations = new Automations({ config, brain, crew, roles, log: msg => console.log(msg), onEvent: broadcast });
+
+// Open one project: its brain, memory, team, crew and automations. Nothing of
+// the previous project stays reachable (the crew, gate and memory tools only
+// ever get this project's brain plus the shared me/).
+function openProject(p) {
+  automations?.stop();
+  project = { id: p.id, name: p.name };
+  pconfig = config.forProject(p.id);
+  brain = new Brain(projects.root(p.id), TEMPLATES_DIR, { meRoot: projects.meRoot, project });
+  lawPack = require('./agents').lawPackFor(brain);
+  seeded = brain.seed();
+  memory = new Memory(brain);
+  memoryCreated = memory.init(); // only creates missing files; never changes existing ones
+  team = new Team({ agentsDir: path.join(ROOT, 'agents'), brain, config: teamStore(p.id) });
+  team.apply(roles);
+  business = new Business(brain, memory);
+  if (ENGINE === 'agent') {
+    const { AgentCrew } = require('./engine-agent');
+    crew = new AgentCrew({ roles, brain, config: pconfig, approvals, memory, usage, dataRoot: HOME, model: process.env.CREW_MODEL || undefined });
+  } else {
+    crew = new Crew({ roles, brain, provider, memory });
+  }
+  crew.team = team;
+  crew.notify = notify;
+  capture = new Capture({
+    memory, model: captureModel,
+    enabled: !/^(0|false|off|no)$/i.test(process.env.CREW_AUTO_CAPTURE || '') && provider.name !== 'mock',
+    log: msg => console.log(msg),
+  });
+  automations = new Automations({ config: pconfig, brain, crew, roles, project: p.id, log: msg => console.log(msg), onEvent: broadcast });
+  if (automationsOn) automations.start();
+  projects.writeWhere({ configFile: config.file });
+}
+openProject(usable(launchMatch) || usable(projects.get(config.activeId)) || projects.list()[0]);
+
+function projectsPayload() {
+  return {
+    active: project.id, dataRoot: HOME, meRoot: projects.meRoot, configFile: config.file,
+    projects: projects.list({ includeArchived: true }).map(p => ({ ...p, root: projects.root(p.id) })),
+    // launched with a folder no project links: the UI offers to create one
+    launch: launchPath && !launchMatch ? launchPath : null,
+  };
+}
 
 // ---- one-time migration to shared memory (runs only when the founder clicks)
 const backfill = { running: false, done: 0, total: 0, added: 0, error: null, finishedAt: null };
@@ -285,21 +353,58 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, {
         engine: ENGINE, provider: provider.name, model: provider.model, configured: provider.configured,
         missing: provider.configured ? null : provider.missing, auth: provider.auth || null,
-        brain: HOME, configDir: config.dir, unfilled: brain.isUnfilled(),
+        brain: brain.root, dataRoot: HOME, configDir: config.dir, unfilled: brain.isUnfilled(), project,
       });
     }
 
-    // ---- integrations & access (agent engine)
+    // ---- projects
+    if (p === '/api/projects' && req.method === 'GET') return send(res, 200, projectsPayload());
+    if (p === '/api/projects' && req.method === 'POST') {
+      const { name, folders = [] } = await readBody(req);
+      if (!String(name || '').trim()) return send(res, 400, { error: 'name is required' });
+      const clean = (Array.isArray(folders) ? folders : []).filter(f => String(f).trim()).map(f => validateFolder(String(f), config.dir, HOME));
+      const created = projects.create({ name: String(name).trim(), folders: clean });
+      return send(res, 200, { ...projectsPayload(), created: created.id });
+    }
+    if ((m = p.match(/^\/api\/projects\/([a-z0-9-]+)\/activate$/)) && req.method === 'POST') {
+      const target = projects.get(m[1]);
+      if (!target || target.archived) return send(res, 404, { error: 'unknown project' });
+      if (target.id !== project.id) {
+        if (crew.busy.size) return send(res, 409, { error: 'A specialist is still working. Stop it (or wait) before switching projects.' });
+        openProject(target);
+        config.setActive(target.id);
+        broadcast({ type: 'project', project });
+      }
+      return send(res, 200, projectsPayload());
+    }
+    if ((m = p.match(/^\/api\/projects\/([a-z0-9-]+)$/)) && req.method === 'PATCH') {
+      const b = await readBody(req);
+      if (!projects.get(m[1])) return send(res, 404, { error: 'unknown project' });
+      if (b.archived && m[1] === project.id) return send(res, 400, { error: 'Switch to another project before archiving this one.' });
+      const patch = {};
+      if (b.name != null) patch.name = String(b.name).trim() || undefined;
+      if (Array.isArray(b.folders)) patch.folders = b.folders.filter(f => String(f).trim()).map(f => validateFolder(String(f), config.dir, HOME));
+      if (b.archived != null) patch.archived = Boolean(b.archived);
+      const updated = projects.update(m[1], patch);
+      if (m[1] === project.id) project.name = updated.name; // brain.project is the same object
+      return send(res, 200, projectsPayload());
+    }
+
+    // ---- integrations & access (agent engine), for the active project
     if (p === '/api/integrations' && req.method === 'GET') {
       const types = Object.fromEntries(Object.entries(INTEGRATION_TYPES).map(([k, v]) => [k, { ...v }]));
-      const access = Object.fromEntries(Object.keys(roles).map(r => [r, config.roleAccess(r)]));
-      return send(res, 200, { engine: ENGINE, types, integrations: config.listIntegrations(), access, grants: config.allGrants(), roles: Object.keys(roles) });
+      const access = Object.fromEntries(Object.keys(roles).map(r => [r, pconfig.roleAccess(r)]));
+      return send(res, 200, { engine: ENGINE, project, types, integrations: pconfig.listIntegrations(), access, grants: pconfig.allGrants(), roles: Object.keys(roles) });
     }
     if (p === '/api/integrations' && req.method === 'POST') {
       const body = await readBody(req);
       for (const r of body.roles || []) if (!roles[r]) return send(res, 400, { error: `unknown role ${r}` });
-      const id = config.upsertIntegration(body);
+      const id = pconfig.upsertIntegration(body);
       return send(res, 200, { ok: true, id });
+    }
+    if ((m = p.match(/^\/api\/integrations\/([a-z0-9-]+)\/scope$/)) && req.method === 'PUT') {
+      if (!config.getIntegration(m[1])) return send(res, 404, { error: 'unknown integration' });
+      return send(res, 200, { ok: true, scope: pconfig.setScope(m[1], await readBody(req)) });
     }
     if ((m = p.match(/^\/api\/integrations\/([a-z0-9-]+)$/)) && req.method === 'DELETE') {
       config.removeIntegration(m[1]);
@@ -313,12 +418,12 @@ const server = http.createServer(async (req, res) => {
     }
     if ((m = p.match(/^\/api\/access\/([a-z-]+)$/)) && req.method === 'PUT') {
       if (!roles[m[1]]) return send(res, 404, { error: 'unknown role' });
-      return send(res, 200, config.setRoleAccess(m[1], await readBody(req)));
+      return send(res, 200, pconfig.setRoleAccess(m[1], await readBody(req)));
     }
     if ((m = p.match(/^\/api\/grants\/([a-z-]+)$/)) && req.method === 'DELETE') {
       const { kind, value } = await readBody(req);
       if (!['tools', 'domains'].includes(kind)) return send(res, 400, { error: 'bad kind' });
-      config.removeGrant(m[1], kind, String(value));
+      pconfig.removeGrant(m[1], kind, String(value));
       return send(res, 200, { ok: true });
     }
     if (p === '/api/approvals' && req.method === 'GET') return send(res, 200, approvals.list());
@@ -571,7 +676,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (p === '/api/brain' && req.method === 'GET') return send(res, 200, { root: HOME, files: brain.list() });
+    if (p === '/api/brain' && req.method === 'GET') return send(res, 200, { root: brain.root, meRoot: brain.meRoot, files: brain.list() });
     if (p === '/api/brain/file') {
       if (req.method === 'GET') {
         const rel = url.searchParams.get('path');
@@ -610,6 +715,7 @@ function startLawPackUpdate(opts = {}) {
 
 if (require.main === module) {
   if (!/^(0|false|off|no)$/i.test(process.env.CREW_AUTOMATIONS || '')) {
+    automationsOn = true;
     automations.start();
     const check = () => { const s = lawPack.status(); if (s.installed && s.stale) startLawPackUpdate({}); };
     setTimeout(check, 60_000).unref();
@@ -620,8 +726,17 @@ if (require.main === module) {
     console.log(`  engine     ${ENGINE === 'agent' ? `Claude Agent SDK (auth: ${provider.auth})` : `${provider.name} (${provider.model})`}${provider.configured ? '' : `  ⚠ set ${provider.missing} in .env`}`);
     console.log(`  config     ${config.dir}  (integrations & permissions, private)`);
     console.log(`  memory     shared brain on, auto-capture ${capture.enabled ? 'on' : 'off'}${memoryCreated.length ? `  (created ${memoryCreated.join(', ')})` : ''}`);
-    console.log(`  brain      ${HOME}${seeded ? `  (${seeded} new file(s) created)` : ''}\n`);
+    console.log(`  brain      ${brain.root}${seeded ? `  (${seeded} new file(s) created)` : ''}`);
+    if (migration?.migrated) console.log(`  moved      your data into projects/${migration.id}/ (backup kept in ${migration.backup ? path.basename(migration.backup) : 'the .backup folder'})`);
+    if (launchPath && !launchMatch) console.log(`  ⚠ no project links ${launchPath}; create one in the app (project menu → New project)`);
+    console.log(`\n${projects.summary({ configFile: config.file, active: project.id })}\n`);
   });
 }
 
-module.exports = { lawPack, server, crew, brain, roles, config, approvals, memory, capture, usage, business, automations, notify, API_TOKEN };
+// Getters: these change when the founder switches projects.
+module.exports = {
+  server, roles, config, approvals, usage, projects, notify, API_TOKEN, openProject,
+  get project() { return project; }, get pconfig() { return pconfig; }, get lawPack() { return lawPack; },
+  get crew() { return crew; }, get brain() { return brain; }, get memory() { return memory; }, get capture() { return capture; },
+  get business() { return business; }, get automations() { return automations; }, get team() { return team; },
+};

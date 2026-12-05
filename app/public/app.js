@@ -624,6 +624,72 @@ async function loadConfig() {
   updateComposer();
 }
 
+// ------------------------------------------------------------ projects
+// Each project has its own brain, chats, files, access, grants, scope and
+// automations; founder.md and private.md are shared. Switching reloads the page.
+const PROJECT_COLORS = ['#e4572e', '#29335c', '#f3a712', '#a8c686', '#669bbc', '#8e44ad', '#16a085', '#d35400'];
+async function loadProjects() {
+  const d = state.projects = await api('/api/projects');
+  const sel = $('#projectSelect');
+  sel.innerHTML = d.projects.filter(p => !p.archived || p.id === d.active)
+    .map(p => `<option value="${esc(p.id)}"${p.id === d.active ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
+  const active = d.projects.find(p => p.id === d.active);
+  $('#projectDot').dataset.c = String(Math.max(0, PROJECT_COLORS.indexOf(active?.color)));
+  document.title = `${active?.name || 'solo-crew'} · solo-crew`;
+  if (d.launch && !sessionStorage.getItem('crew.launchAsked')) {
+    sessionStorage.setItem('crew.launchAsked', '1');
+    if (confirm(`No project is linked to ${d.launch}.\n\nCreate a project for this folder?`)) await newProject(d.launch);
+  }
+}
+async function switchProject(id) {
+  try {
+    await api(`/api/projects/${id}/activate`, { method: 'POST' });
+    localStorage.removeItem('crew.role');
+    location.reload();
+  } catch (e) {
+    toast(e.message, true);
+    $('#projectSelect').value = state.projects.active;
+  }
+}
+async function newProject(folder = '') {
+  const name = prompt('Name of the new project (e.g. Audio Twin, solo-crew):');
+  if (!name || !name.trim()) return;
+  const f = prompt('Optional: the project\'s code folder, so `solo-crew <folder>` opens this project. Leave empty to skip.', folder);
+  try {
+    const d = await api('/api/projects', { method: 'POST', body: JSON.stringify({ name, folders: f && f.trim() ? [f.trim()] : [] }) });
+    toast(`Created ${name}. Set up its integrations and access after switching.`);
+    await switchProject(d.created);
+  } catch (e) { toast(e.message, true); }
+}
+$('#projectSelect').addEventListener('change', e => switchProject(e.target.value));
+$('#projectMenuBtn').addEventListener('click', e => { e.stopPropagation(); $('#projectMenu').hidden = !$('#projectMenu').hidden; });
+document.addEventListener('click', e => { if (!e.target.closest('#projectBar')) $('#projectMenu').hidden = true; });
+$('#projectMenu').addEventListener('click', async e => {
+  const b = e.target.closest('[data-proj]');
+  if (!b) return;
+  $('#projectMenu').hidden = true;
+  const d = state.projects;
+  const active = d.projects.find(p => p.id === d.active);
+  try {
+    if (b.dataset.proj === 'new') return await newProject();
+    if (b.dataset.proj === 'rename') {
+      const name = prompt('New name for this project:', active.name);
+      if (name && name.trim()) { await api(`/api/projects/${active.id}`, { method: 'PATCH', body: JSON.stringify({ name }) }); await loadProjects(); }
+    } else if (b.dataset.proj === 'folders') {
+      const v = prompt('Code folders of this project, separated by ";". Launching `solo-crew <folder>` opens this project.\n(Specialists\' access to folders is set in Integrations & access.)', active.folders.join('; '));
+      if (v !== null) { await api(`/api/projects/${active.id}`, { method: 'PATCH', body: JSON.stringify({ folders: v.split(';').map(s => s.trim()).filter(Boolean) }) }); await loadProjects(); toast('Saved'); }
+    } else if (b.dataset.proj === 'archive') {
+      const others = d.projects.filter(p => p.id !== d.active);
+      if (!others.length) return toast('There is no other project to archive.');
+      const id = prompt(`Type the id of the project to archive or restore (its data is kept):\n${others.map(p => `${p.id}${p.archived ? ' (archived)' : ''}`).join('\n')}`);
+      const t = others.find(p => p.id === String(id || '').trim());
+      if (t) { await api(`/api/projects/${t.id}`, { method: 'PATCH', body: JSON.stringify({ archived: !t.archived }) }); await loadProjects(); toast(`${t.name} ${t.archived ? 'restored' : 'archived'}`); }
+    } else if (b.dataset.proj === 'where') {
+      alert(`Your data (never inside your repos):\n\nThis project: ${active.root}\nYou (shared by all projects): ${d.meRoot}\nAll projects: ${d.dataRoot}\nKeys and access rules: ${d.configFile}\n\nA full map is in ${d.dataRoot}${d.dataRoot.includes('\\') ? '\\' : '/'}WHERE.md`);
+    }
+  } catch (err) { toast(err.message, true); }
+});
+
 // --------------------------------------------------------- attachments
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_FILES = 10;
@@ -1235,7 +1301,9 @@ function handleLiveEvent(ev) {
     showApproval(ev);
     desktopNotify(`${state.byId[ev.role]?.title || ev.role} needs your approval`, ev.summary || ev.tool);
   } else if (ev.type === 'approval_done') closeApproval(ev.id);
-  else if (ev.type === 'alert') {
+  else if (ev.type === 'project') {
+    if (ev.project?.id !== state.projects?.active) { toast(`Switched to ${ev.project?.name} in another window; reloading…`); setTimeout(() => location.reload(), 1200); }
+  } else if (ev.type === 'alert') {
     toast(`🔔 ${ev.title}`, Boolean(ev.urgent));
     desktopNotify(ev.title, ev.message || '');
   } else if (ev.type === 'automation_done') {
@@ -1381,7 +1449,7 @@ function renderApproval() {
   const r = state.byId[a.role] || { icon: '🤖', title: a.role };
   const [icon, verb] = RISK[a.risk] || ['❓', 'Needs your approval'];
   modal.innerHTML = `<div class="modal-card risk-${esc(a.risk)}" data-group="${esc(r.group || 'Other')}">
-    <div class="modal-head"><span class="head-avatar">${r.icon}</span><div><div class="muted small">${esc(r.title)} ${icon} ${esc(verb.toLowerCase())}</div>
+    <div class="modal-head"><span class="head-avatar">${r.icon}</span><div><div class="muted small">${a.project ? `<b>${esc(a.project.name)}</b> · ` : ''}${esc(r.title)} ${icon} ${esc(verb.toLowerCase())}</div>
       <h2 id="approvalTitle">${esc(a.summary || a.tool)}</h2></div>
       ${approvalQueue.length > 1 ? `<span class="badge">${approvalQueue.length}</span>` : ''}</div>
     ${a.warning ? `<p class="warn-text">⚠️ ${esc(a.warning)}</p>` : ''}
@@ -1491,9 +1559,10 @@ function connectionsView(d) {
           ${it.readonly ? '<span class="pill safe">Read-only</span>' : '<span class="pill write">Changes need approval</span>'}
           <span class="pill">Key ending ${esc((it.secretHint || '').replace(/^•+/, '') || 'none')}</span></div>
         <div>${it.roles.length ? rolePills(it.roles) : '<span class="muted small">No specialist can use this yet. Click Edit to choose who can.</span>'}</div>
+        ${scopeLine(it)}
         <div class="test-result" data-test-out></div>
       </div>
-      <div class="row-actions"><button class="ghost" data-act="test">Test</button><button class="ghost" data-act="edit">Edit</button><button class="ghost danger-text" data-act="remove">Remove</button></div>
+      <div class="row-actions"><button class="ghost" data-act="test">Test</button>${it.scopeKind ? '<button class="ghost" data-act="scope">Limit to…</button>' : ''}<button class="ghost" data-act="edit">Edit</button><button class="ghost danger-text" data-act="remove">Remove</button></div>
     </div>`).join('');
   const form = integ.adding ? integrationForm(integ.adding) : '';
   const adders = `<div class="add-grid">${Object.entries(d.types).map(([k, t]) => `
@@ -1501,6 +1570,34 @@ function connectionsView(d) {
   return `<p class="intro">Keys stay on this computer in <code>${esc(state.config.configDir)}</code>, readable only by you. Specialists never see them; they're only used to connect.</p>
     ${d.integrations.length ? `<div class="list">${rows}</div>` : '<div class="list"><div class="empty-state">Nothing connected yet. Pick a service below.</div></div>'}
     ${form || adders}`;
+}
+// What this integration may touch in the active project (the gate enforces it).
+function scopeLine(it) {
+  const proj = esc(integ.data.project?.name || 'this project');
+  if (!it.scopeKind) return `<div class="scope-line warn">⚠ Not limited to ${proj}: it can reach everything its key allows.</div>`;
+  const s = it.scope;
+  if (it.scopeKind === 'repos') {
+    if (!s?.repos?.length) return `<div class="scope-line warn">⚠ No repos set for ${proj}: every GitHub call is refused. Click "Limit to…".</div>`;
+    if (s.confirmed === false) return `<div class="scope-line warn">⚠ Guessed from your brain: is <b>${esc(s.repos.join(', '))}</b> right for ${proj}? <button class="link" data-act="confirm-scope">Yes, use it</button> or click "Limit to…".</div>`;
+    return `<div class="scope-line muted">In ${proj}: only ${esc(s.repos.join(', '))}</div>`;
+  }
+  if (!s?.projectId) return `<div class="scope-line warn">⚠ No ${esc(it.label)} project set for ${proj}: every call is refused. Click "Limit to…".</div>`;
+  return `<div class="scope-line muted">In ${proj}: only ${esc(it.label)} project <code>${esc(s.projectId)}</code></div>`;
+}
+async function editScope(it, confirmOnly = false) {
+  let body;
+  if (it.scopeKind === 'repos') {
+    const v = confirmOnly ? it.scope.repos.join(', ') : prompt(`GitHub repos ${integ.data.project?.name || 'this project'} may use (owner/repo, comma-separated):`, (it.scope?.repos || []).join(', '));
+    if (v === null) return;
+    body = { repos: v.split(/[,\s]+/).filter(Boolean) };
+  } else {
+    const v = prompt(`${it.label} project id for ${integ.data.project?.name || 'this project'} (${it.type === 'neon' ? 'e.g. lucky-wildflower-123456' : 'e.g. prj_…'}):`, it.scope?.projectId || '');
+    if (v === null) return;
+    body = { projectId: v.trim() };
+  }
+  await api(`/api/integrations/${it.id}/scope`, { method: 'PUT', body: JSON.stringify(body) });
+  toast('Saved');
+  await reloadIntegrations();
 }
 const ADD_BLURB = { github: 'Code, issues, pull requests', neon: 'Database projects and queries', vercel: 'Deployments and build logs', metricool: 'Social posts and analytics', resend: 'Emails, contacts, broadcasts', mcp: 'Any other MCP server' };
 
@@ -1601,6 +1698,8 @@ $('#integrationsBody').addEventListener('click', async e => {
       await api(`/api/integrations/${id}`, { method: 'DELETE' });
       toast(`Disconnected ${it.name}`);
       await reloadIntegrations();
+    } else if (t.dataset.act === 'scope' || t.dataset.act === 'confirm-scope') {
+      try { await editScope(it, t.dataset.act === 'confirm-scope'); } catch (err) { toast(err.message, true); }
     } else if (t.dataset.act === 'edit') {
       integ.adding = { type: it.type, existing: it };
       renderIntegrations();
@@ -1695,6 +1794,7 @@ $('#backBtn2').addEventListener('click', () => selectRole(state.current));
 
 (async function init() {
   await loadConfig();
+  await loadProjects();
   await refreshRoles();
   loadPendingApprovals().catch(() => {});
   api('/api/memory').then(d => { mem.data = d; updateMemoryBadge(d); }).catch(() => {});

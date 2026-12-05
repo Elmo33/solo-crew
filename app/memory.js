@@ -261,7 +261,8 @@ class Memory {
     const phrase = norm(query);
     const sources = [];
     const addFile = (rel, label = rel) => { const t = this.brain.read(rel); if (t) sources.push({ rel, label, text: t }); };
-    for (const rel of ['company.md', 'decisions.md', 'facts.md', 'private.md']) addFile(rel);
+    // private.md and founder.md resolve to the shared me/ folder (Brain.resolve).
+    for (const rel of ['company.md', 'decisions.md', 'facts.md', 'private.md', 'founder.md']) addFile(rel);
     for (const dir of ['roles', 'inbox', 'summaries', 'facts-archive']) {
       const d = this.brain.resolve(dir);
       if (fs.existsSync(d)) for (const f of fs.readdirSync(d).filter(f => f.endsWith('.md'))) addFile(`${dir}/${f}`);

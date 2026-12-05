@@ -1,11 +1,20 @@
-// The company brain: a folder of markdown files shared by every agent.
+// The company brain: a folder of markdown files shared by every agent of ONE
+// project (~/.solo-crew/projects/<id>). founder.md and private.md live in the
+// shared ~/.solo-crew/me/ and are served transparently, so every project uses
+// the same never-share list.
 const fs = require('fs');
 const path = require('path');
 
+const ME_FILES = new Set(['private.md', 'founder.md']);
+
 class Brain {
-  constructor(root, templatesDir) {
+  // root   = ~/.solo-crew/projects/<id>
+  // meRoot = ~/.solo-crew/me (optional; without it private.md stays in root, as before)
+  constructor(root, templatesDir, { meRoot = null, project = null } = {}) {
     this.root = path.resolve(root);
     this.templatesDir = templatesDir;
+    this.meRoot = meRoot ? path.resolve(meRoot) : null;
+    this.project = project; // { id, name }
   }
 
   // Copy any template files that don't exist yet. Never overwrites.
@@ -16,7 +25,7 @@ class Brain {
         const src = path.join(dir, entry.name);
         if (entry.isDirectory()) { walk(src); continue; }
         const rel = path.relative(this.templatesDir, src);
-        const dest = path.join(this.root, rel);
+        const dest = this.resolve(rel); // private.md / founder.md land in me/
         if (!fs.existsSync(dest)) {
           fs.mkdirSync(path.dirname(dest), { recursive: true });
           fs.copyFileSync(src, dest);
@@ -29,13 +38,22 @@ class Brain {
     return created;
   }
 
-  // Resolve a brain-relative path, refusing anything that escapes the brain folder.
+  // Resolve a brain-relative path, refusing anything that escapes this
+  // project's folder (other projects included). private.md and founder.md
+  // (or me/private.md, me/founder.md) map to the shared me/ folder.
   resolve(rel) {
     if (typeof rel !== 'string' || !rel.trim()) throw new Error('path is required');
-    const full = path.resolve(this.root, rel.replace(/^[/\\]+/, ''));
+    const clean = rel.replace(/^[/\\]+/, '');
+    if (this.meRoot) {
+      const me = clean.replace(/^me[/\\]/, '');
+      if (ME_FILES.has(me)) return path.join(this.meRoot, me);
+    }
+    const full = path.resolve(this.root, clean);
     if (full !== this.root && !full.startsWith(this.root + path.sep)) throw new Error('path is outside the company brain');
     return full;
   }
+
+  diskPath(rel) { return this.resolve(rel); } // for "hover shows the full path"
 
   read(rel, fallback = '') {
     try { return fs.readFileSync(this.resolve(rel), 'utf8'); } catch (e) {
@@ -68,11 +86,18 @@ class Brain {
       if (!fs.existsSync(dir)) return;
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) { if (!(dir === this.root && ['conversations', 'files'].includes(entry.name))) walk(full); }
+        if (entry.isDirectory()) { if (!(dir === this.root && ['conversations', 'files', '.history'].includes(entry.name))) walk(full); }
         else if (entry.name.endsWith('.md')) out.push(path.relative(this.root, full).split(path.sep).join('/'));
       }
     };
     walk(this.root);
+    if (this.meRoot) {
+      for (const f of ME_FILES) {
+        const i = out.indexOf(f);
+        if (i >= 0) out.splice(i, 1);
+        if (fs.existsSync(path.join(this.meRoot, f))) out.push(`me/${f}`);
+      }
+    }
     return out.sort();
   }
 
@@ -161,4 +186,4 @@ function titleFrom(text) {
   return t.length > 48 ? t.slice(0, 47).replace(/\s+\S*$/, '') + '…' : t;
 }
 
-module.exports = { Brain, titleFrom };
+module.exports = { Brain, titleFrom, ME_FILES };

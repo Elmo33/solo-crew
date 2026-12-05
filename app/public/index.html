@@ -14,6 +14,19 @@
       <span class="mark" aria-hidden="true"><i data-group="Lead"></i><i data-group="Product"></i><i data-group="Engineering"></i><i data-group="Growth"></i><i data-group="Business"></i></span>
       <span class="logo">solo-crew<span class="sub">your one-person company</span></span>
     </div>
+    <div id="projectBar" class="project-bar">
+      <span id="projectDot" class="proj-dot" aria-hidden="true"></span>
+      <label class="sr-only" for="projectSelect">Project</label>
+      <select id="projectSelect" title="Switch project"></select>
+      <button id="projectMenuBtn" class="ghost proj-more" title="New project, rename, archive" aria-haspopup="true">⋯</button>
+      <div id="projectMenu" class="project-menu" hidden>
+        <button class="ghost" data-proj="new">＋ New project</button>
+        <button class="ghost" data-proj="rename">Rename this project</button>
+        <button class="ghost" data-proj="folders">Linked folders (auto-select)</button>
+        <button class="ghost" data-proj="archive">Archive another project…</button>
+        <button class="ghost" data-proj="where">Where is my data?</button>
+      </div>
+    </div>
     <div class="top-nav">
       <button id="todayBtn" class="ghost">🏠 Today <span id="todayBadge" class="badge" hidden></span></button>
       <button id="pipelineBtn" class="ghost">🤝 Pipeline</button>

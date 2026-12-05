@@ -51,9 +51,15 @@ test('brain refuses paths outside its folder', () => {
   const b = freshBrain();
   assert.throws(() => b.read('../../etc/passwd'), /outside/);
   assert.throws(() => b.write('../evil.md', 'x'), /outside/);
-  // absolute paths are treated as brain-relative, so they stay inside
-  b.write(path.join(path.dirname(b.root), 'sibling', 'x.md'), 'y');
-  assert.ok(fs.existsSync(path.join(b.root, path.dirname(b.root), 'sibling', 'x.md')));
+  const abs = path.join(path.dirname(b.root), 'sibling', 'x.md');
+  if (process.platform === 'win32') {
+    // C:\… keeps its drive, so it can't be made brain-relative: refused
+    assert.throws(() => b.write(abs, 'y'), /outside/);
+  } else {
+    // absolute paths are treated as brain-relative, so they stay inside
+    b.write(abs, 'y');
+    assert.ok(fs.existsSync(path.join(b.root, path.dirname(b.root), 'sibling', 'x.md')));
+  }
   assert.throws(() => b.read('roles/../../x.md'), /outside/);
   assert.strictEqual(b.read('/company.md').length > 0, true); // leading slash is brain-relative
 });
