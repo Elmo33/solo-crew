@@ -85,22 +85,80 @@ class Brain {
     return !c || (c.match(/TODO/g) || []).length > 10;
   }
 
-  // ---- conversations (JSON, one file per role)
-  loadConversation(role) {
-    try { return JSON.parse(this.read(`conversations/${role}.json`, '{"messages":[]}')); }
+  // ---- conversations
+  // Each specialist has several chats ("threads"). The first one lives where
+  // it always did (conversations/<role>.json, id "main"); the others are
+  // conversations/<role>/<id>.json. "consults" holds questions from colleagues.
+  convPath(role, thread = 'main') {
+    if (!/^[a-z-]+$/.test(role)) throw new Error('invalid role');
+    if (!/^[a-z0-9-]{1,40}$/.test(thread)) throw new Error('invalid chat id');
+    return thread === 'main' ? `conversations/${role}.json` : `conversations/${role}/${thread}.json`;
+  }
+  loadConversation(role, thread = 'main') {
+    try { return JSON.parse(this.read(this.convPath(role, thread), '{"messages":[]}')); }
     catch { return { messages: [] }; }
   }
-  saveConversation(role, convo) {
-    this.write(`conversations/${role}.json`, JSON.stringify(convo, null, 2));
+  saveConversation(role, convo, thread = 'main') {
+    this.write(this.convPath(role, thread), JSON.stringify(convo, null, 2));
   }
-  clearConversation(role) {
-    const convo = this.loadConversation(role);
-    if (convo.messages.length) {
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      this.write(`conversations/archive/${role}-${stamp}.json`, JSON.stringify(convo, null, 2));
+  threadExists(role, thread) {
+    return fs.existsSync(this.resolve(this.convPath(role, thread)));
+  }
+  listThreads(role) {
+    const out = [];
+    const add = (id, convo, file) => {
+      const msgs = convo.messages || [];
+      const firstUser = msgs.find(m => m.role === 'user' && !m.via);
+      const title = convo.title || (id === 'consults' ? 'Questions from colleagues'
+        : firstUser ? titleFrom(firstUser.text) : id === 'main' ? 'First chat' : 'New chat');
+      let updated = convo.updated || msgs.at(-1)?.ts || convo.created;
+      if (!updated) { try { updated = fs.statSync(file).mtime.toISOString(); } catch { updated = new Date(0).toISOString(); } }
+      out.push({ id, title, updated, created: convo.created || msgs[0]?.ts || updated, messages: msgs.length });
+    };
+    const mainFile = this.resolve(this.convPath(role, 'main'));
+    if (fs.existsSync(mainFile)) add('main', this.loadConversation(role, 'main'), mainFile);
+    const dir = this.resolve(`conversations/${role}`);
+    if (fs.existsSync(dir)) {
+      for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.json'))) {
+        const id = f.slice(0, -5);
+        if (!/^[a-z0-9-]{1,40}$/.test(id)) continue;
+        add(id, this.loadConversation(role, id), path.join(dir, f));
+      }
     }
-    this.saveConversation(role, { messages: [] });
+    return out.sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
   }
+  createThread(role, title = '') {
+    const id = `c-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+    const now = new Date().toISOString();
+    this.saveConversation(role, { title: String(title).slice(0, 80), created: now, updated: now, messages: [] }, id);
+    return id;
+  }
+  renameThread(role, thread, title) {
+    const convo = this.loadConversation(role, thread);
+    convo.title = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    this.saveConversation(role, convo, thread);
+  }
+  // Moves a chat to conversations/archive/ (never deletes).
+  archiveThread(role, thread) {
+    const convo = this.loadConversation(role, thread);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    if (convo.messages?.length) this.write(`conversations/archive/${role}-${thread}-${stamp}.json`, JSON.stringify(convo, null, 2));
+    const full = this.resolve(this.convPath(role, thread));
+    if (fs.existsSync(full)) fs.unlinkSync(full);
+  }
+  // All messages of a role across its chats (oldest chat first), for backfill.
+  allMessages(role, { includeConsults = false } = {}) {
+    return this.listThreads(role).reverse()
+      .filter(t => includeConsults || t.id !== 'consults')
+      .flatMap(t => this.loadConversation(role, t.id).messages || []);
+  }
+  clearConversation(role) { this.archiveThread(role, 'main'); }
 }
 
-module.exports = { Brain };
+function titleFrom(text) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!t) return 'New chat';
+  return t.length > 48 ? t.slice(0, 47).replace(/\s+\S*$/, '') + '…' : t;
+}
+
+module.exports = { Brain, titleFrom };

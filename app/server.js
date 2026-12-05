@@ -37,6 +37,8 @@ const { Config, INTEGRATION_TYPES, newToken } = require('./config');
 const { Approvals } = require('./approvals');
 const { testVercel } = require('./vercel-tools');
 const attachments = require('./attachments');
+const { Memory } = require('./memory');
+const { Capture, sdkModel, providerModel } = require('./capture');
 
 const HOME = path.resolve((process.env.CREW_HOME || path.join(os.homedir(), '.solo-crew')).replace(/^~(?=$|[/\\])/, os.homedir()));
 const PORT = Number(process.env.CREW_PORT || 4747);
@@ -47,6 +49,8 @@ const seeded = brain.seed();
 const roles = loadRoles(path.join(ROOT, 'agents'));
 const config = new Config();
 const approvals = new Approvals();
+const memory = new Memory(brain);
+const memoryCreated = memory.init(); // only creates missing files; never changes existing ones
 
 // Engine: 'agent' (Claude Agent SDK: files, commands, integrations) is the
 // default for Claude. 'api' is the plain chat engine for other providers.
@@ -55,15 +59,71 @@ const ENGINE = (process.env.CREW_ENGINE || (providerKind === 'anthropic' ? 'agen
 let provider, crew;
 if (ENGINE === 'agent') {
   const { AgentCrew } = require('./engine-agent');
-  crew = new AgentCrew({ roles, brain, config, approvals, model: process.env.CREW_MODEL || undefined });
+  crew = new AgentCrew({ roles, brain, config, approvals, memory, model: process.env.CREW_MODEL || undefined });
   provider = {
     name: 'claude-agent', model: process.env.CREW_MODEL || 'Claude Code default', configured: true,
     auth: process.env.ANTHROPIC_API_KEY ? 'API key' : 'your Claude login (run `claude` → /login once)',
   };
 } else {
   provider = createProvider({ ...process.env, CREW_PROVIDER: providerKind });
-  crew = new Crew({ roles, brain, provider });
+  crew = new Crew({ roles, brain, provider, memory });
 }
+const capture = new Capture({
+  memory,
+  model: ENGINE === 'agent' ? sdkModel() : providerModel(provider),
+  enabled: !/^(0|false|off|no)$/i.test(process.env.CREW_AUTO_CAPTURE || '') && provider.name !== 'mock',
+  log: msg => console.log(msg),
+});
+const roleIds = () => Object.keys(roles);
+
+// ---- one-time migration to shared memory (runs only when the founder clicks)
+const backfill = { running: false, done: 0, total: 0, added: 0, error: null, finishedAt: null };
+function backfillState() {
+  try { return JSON.parse(brain.read('.history/backfill.json', '{}')); } catch { return {}; }
+}
+function pastMessages(r) {
+  return brain.allMessages(r).filter(m => !m.via && !m.stopped);
+}
+function pendingBackfill() {
+  const st = backfillState();
+  return roleIds().map(r => {
+    const msgs = pastMessages(r);
+    return { role: r, messages: msgs.length, captured: Math.min(st[r] || 0, msgs.length) };
+  }).filter(x => x.messages > x.captured);
+}
+async function runBackfill() {
+  const st = backfillState();
+  const jobs = [];
+  for (const r of roleIds()) {
+    const msgs = pastMessages(r);
+    let chunk = '';
+    for (let i = st[r] || 0; i < msgs.length; i++) {
+      const m = msgs[i];
+      chunk += `${m.role === 'user' ? 'FOUNDER' : 'SPECIALIST'} (${(m.ts || '').slice(0, 10)}): ${m.text}\n\n`;
+      if (chunk.length > 10000 || i === msgs.length - 1) { jobs.push({ role: r, text: chunk.slice(0, 14000), upTo: i + 1 }); chunk = ''; }
+    }
+  }
+  Object.assign(backfill, { running: true, done: 0, total: jobs.length, added: 0, error: null });
+  try {
+    for (const j of jobs) {
+      const r = await capture.run(j.role, j.text);
+      backfill.added += r.added.length;
+      st[j.role] = j.upTo;
+      brain.write('.history/backfill.json', JSON.stringify(st, null, 2));
+      backfill.done++;
+    }
+  } catch (e) {
+    backfill.error = e.message;
+  } finally {
+    backfill.running = false;
+    backfill.finishedAt = new Date().toISOString();
+  }
+}
+function pendingUploads() {
+  return roleIds().flatMap(r => attachments.listFiles(brain, r, 1000)).filter(f => f.status === 'pending')
+    .map(f => ({ ...f, suggestPrivate: memory.check(`${f.name} ${f.context}`) || null }));
+}
+
 
 // Per-launch secret the page must send with every API call. Other local
 // programs and web pages can't read it, so they can't drive your agents.
@@ -122,7 +182,7 @@ function roleList() {
   return Object.values(roles).map(r => ({
     id: r.id, title: r.title, icon: r.icon, group: r.group, tagline: r.tagline,
     inbox: brain.openInboxCount(r.id),
-    messages: brain.loadConversation(r.id).messages.length,
+    chats: brain.listThreads(r.id).filter(t => t.id !== 'consults' || t.messages).length,
   }));
 }
 
@@ -234,34 +294,69 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/roles' && req.method === 'GET') return send(res, 200, roleList());
 
-    if ((m = p.match(/^\/api\/conversations\/([a-z-]+)$/))) {
+    // ---- chats (several per specialist)
+    if ((m = p.match(/^\/api\/threads\/([a-z-]+)$/))) {
       if (!roles[m[1]]) return send(res, 404, { error: 'unknown role' });
-      if (req.method === 'GET') return send(res, 200, brain.loadConversation(m[1]));
-      if (req.method === 'DELETE') { brain.clearConversation(m[1]); return send(res, 200, { ok: true }); }
+      if (req.method === 'GET') return send(res, 200, brain.listThreads(m[1]));
+      if (req.method === 'POST') {
+        const { title = '' } = await readBody(req);
+        const id = brain.createThread(m[1], title);
+        return send(res, 200, brain.listThreads(m[1]).find(t => t.id === id));
+      }
+    }
+    if ((m = p.match(/^\/api\/threads\/([a-z-]+)\/([a-z0-9-]{1,40})$/))) {
+      if (!roles[m[1]]) return send(res, 404, { error: 'unknown role' });
+      if (!brain.threadExists(m[1], m[2])) return send(res, 404, { error: 'chat not found' });
+      if (req.method === 'GET') return send(res, 200, brain.loadConversation(m[1], m[2]));
+      if (req.method === 'PATCH') {
+        const { title } = await readBody(req);
+        brain.renameThread(m[1], m[2], title);
+        return send(res, 200, { ok: true });
+      }
+      if (req.method === 'DELETE') {
+        if (crew.busy.has(`${m[1]}/${m[2]}`)) return send(res, 409, { error: 'that chat is still working; stop it first' });
+        brain.archiveThread(m[1], m[2]);
+        return send(res, 200, { ok: true });
+      }
+    }
+    // older clients
+    if ((m = p.match(/^\/api\/conversations\/([a-z-]+)$/)) && req.method === 'GET') {
+      if (!roles[m[1]]) return send(res, 404, { error: 'unknown role' });
+      return send(res, 200, brain.loadConversation(m[1]));
     }
 
     if ((m = p.match(/^\/api\/chat\/([a-z-]+)\/stop$/)) && req.method === 'POST') {
       if (!roles[m[1]]) return send(res, 404, { error: 'unknown role' });
-      return send(res, 200, { stopped: Boolean(crew.stop?.(m[1])) });
+      const { thread = 'main' } = await readBody(req);
+      return send(res, 200, { stopped: Boolean(crew.stop?.(m[1], String(thread))) });
     }
     if ((m = p.match(/^\/api\/chat\/([a-z-]+)$/)) && req.method === 'POST') {
       const roleId = m[1];
       if (!roles[roleId]) return send(res, 404, { error: 'unknown role' });
       if (!provider.configured) return send(res, 400, { error: `No API key: set ${provider.missing} in .env and restart.` });
-      const { text, attachments: attachList } = await readBody(req);
-      const files = attachments.resolveAttachments(brain, roleId, attachList);
-      if ((!text || !String(text).trim()) && !files.length) return send(res, 400, { error: 'empty message' });
+      const { text, attachments: attachList, privateAttachments, thread: threadRaw } = await readBody(req);
+      const thread = String(threadRaw || 'main');
+      brain.convPath(roleId, thread); // validates the id
+      if (thread !== 'main' && !brain.threadExists(roleId, thread)) return send(res, 404, { error: 'that chat no longer exists' });
+      const resolved = attachments.resolveAttachments(brain, roleId, attachList);
+      if ((!text || !String(text).trim()) && !resolved.length) return send(res, 400, { error: 'empty message' });
 
       // Server-sent events: progress (consults, handoffs, memory) then the final reply.
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
-      const emit = ev => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(ev)}\n\n`); };
+      const files = attachments.noteUploads(brain, roleId, resolved, text, { privatePaths: Array.isArray(privateAttachments) ? privateAttachments.map(String) : [], memory });
+      if (files.length) attachments.rebuildSharedIndex(brain, roleIds());
+      const write = ev => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(ev)}\n\n`); };
+      const emit = ev => {
+        write(ev);
+        // After each finished reply, extract durable facts in the background.
+        if (ev.type === 'done') capture.enqueue(roleId, { userText: String(text || ''), attachments: files, reply: ev.text, events: ev.events || [] });
+      };
       const ping = setInterval(() => { if (!res.writableEnded) res.write(': ping\n\n'); }, 15000);
       // If the browser disconnects (Stop button, tab closed), cancel the AI calls.
       const ac = new AbortController();
       res.on('close', () => { if (!res.writableFinished) ac.abort(); });
       try {
-        attachments.noteUploads(brain, roleId, files, text);
-        await crew.chat(roleId, String(text || '').trim(), emit, ac.signal, files);
+        await crew.chat(roleId, String(text || '').trim(), emit, ac.signal, files, thread);
       } catch (e) {
         emit({ type: 'error', error: ac.signal.aborted ? 'Stopped.' : e.message });
       } finally {
@@ -269,6 +364,37 @@ const server = http.createServer(async (req, res) => {
         res.end();
       }
       return;
+    }
+
+    // ---- shared memory
+    if (p === '/api/memory' && req.method === 'GET') {
+      return send(res, 200, {
+        capture: { enabled: capture.enabled, ...capture.stats },
+        facts: memory.factEntries().length,
+        pendingUploads: pendingUploads(),
+        pendingBackfill: pendingBackfill(),
+        backfill,
+        changes: memory.changes(80),
+      });
+    }
+    if ((m = p.match(/^\/api\/memory\/undo\/([A-Za-z0-9-]+)$/)) && req.method === 'POST') {
+      const e = memory.undo(m[1]);
+      if (/^files\//.test(e.file)) attachments.rebuildSharedIndex(brain, roleIds());
+      return send(res, 200, e);
+    }
+    if (p === '/api/memory/uploads' && req.method === 'POST') {
+      const { share = [], keepPrivate = [] } = await readBody(req);
+      const pending = new Set(pendingUploads().map(f => f.path));
+      for (const rel of share) if (pending.has(rel)) attachments.setShared(brain, rel, true);
+      for (const rel of keepPrivate) if (pending.has(rel)) attachments.setShared(brain, rel, false);
+      const n = attachments.rebuildSharedIndex(brain, roleIds());
+      memory.write('files/INDEX.md', brain.read('files/INDEX.md'), { by: 'founder', summary: `reviewed existing uploads: ${share.length} shared, ${keepPrivate.length} kept private` });
+      return send(res, 200, { shared: n });
+    }
+    if (p === '/api/memory/backfill' && req.method === 'POST') {
+      if (!capture.enabled) return send(res, 400, { error: 'Auto-capture is off (CREW_AUTO_CAPTURE=0 or demo mode).' });
+      if (!backfill.running) runBackfill();
+      return send(res, 200, backfill);
     }
 
     // ---- chat attachments
@@ -320,8 +446,9 @@ if (require.main === module) {
     console.log(`\n  solo-crew  →  http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
     console.log(`  engine     ${ENGINE === 'agent' ? `Claude Agent SDK (auth: ${provider.auth})` : `${provider.name} (${provider.model})`}${provider.configured ? '' : `  ⚠ set ${provider.missing} in .env`}`);
     console.log(`  config     ${config.dir}  (integrations & permissions, private)`);
+    console.log(`  memory     shared brain on, auto-capture ${capture.enabled ? 'on' : 'off'}${memoryCreated.length ? `  (created ${memoryCreated.join(', ')})` : ''}`);
     console.log(`  brain      ${HOME}${seeded ? `  (${seeded} new file(s) created)` : ''}\n`);
   });
 }
 
-module.exports = { server, crew, brain, roles, config, approvals, API_TOKEN };
+module.exports = { server, crew, brain, roles, config, approvals, memory, capture, API_TOKEN };

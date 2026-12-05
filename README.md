@@ -105,6 +105,16 @@ You can use OpenAI, OpenRouter or a local model (Ollama) with `CREW_PROVIDER=ope
 
 **Files:** drop files or images into a chat, paste a screenshot, or click the 📎 paperclip. Up to 10 files of 25 MB each per message. They're saved in that specialist's folder (`~/.solo-crew/files/<role>/uploads`), and the specialist opens them like any other file, images and PDFs included. Each upload is indexed with the message it came with. Every specialist is told what's in its folder, and **📁 Files** in the chat header lists everything it received or saved. Click any file to open it.
 
+**Chats:** each specialist has as many chats as you like. Click a specialist in the sidebar to see its chats, and use **＋ New chat** to start one. Chats get a title from their first message, and you can rename (✎) or archive (🗄) them. Starting a new chat is cheaper than continuing a long one, because a chat only sends its own history, and the shared memory carries everything durable across chats and roles. Questions colleagues asked a specialist go into its own "Questions from colleagues" chat.
+
+**Shared memory:** by default, every role knows everything durable you told any role.
+- **Auto-capture:** after every reply, a small model (Claude Haiku) pulls out facts, decisions and open questions and adds them to `facts.md`, deduplicated, with date and source role. Long logs are archived to `facts-archive/` and summarised, never dropped.
+- **Shared reading:** every role sees `company.md`, `decisions.md`, `facts.md`, `private.md`, a digest of every other role's notes, and the files the others shared.
+- **Search:** `search_brain` searches notes, facts, decisions, inboxes, conversation summaries and shared files. It never searches raw chat logs.
+- **Shared uploads:** files you upload are shared with every role and listed in `files/INDEX.md`. Click 👥/🔒 on a file before sending to keep it private to that specialist.
+- **No approval for memory, but you can undo:** writes to the brain happen without an approval card. Each one is logged in `changelog.md` and under **🧩 Shared memory**, where **Undo** restores the previous version.
+- **The exception list:** `private.md` lists what is never shared (for example salary figures, confidential letters, ID numbers, secrets). Its keywords drive an automatic filter on every write, and auto-capture is told to skip those topics. Secrets, IBANs and ID numbers are always blocked. Other roles can't read a specialist's raw chats or its private files.
+
 **Every request** to a specialist includes its job description, the shared team rules, `company.md`, its own notes, its own inbox and the latest decisions. The Chief of Staff also sees every open inbox item across the team, which makes it good for "what should I do today?".
 
 **Agents can use these tools:**

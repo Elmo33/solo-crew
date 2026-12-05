@@ -14,7 +14,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { decide } = require('./gate');
-const { brainContext, handleBrainTool, normalizeRole, CONSULT_PROTOCOL } = require('./agents');
+const { brainContext, handleBrainTool, normalizeRole, CONSULT_PROTOCOL, MEMORY_RULES } = require('./agents');
+const { Memory } = require('./memory');
+const { brainReadPolicy } = require('./attachments');
 const { vercelTools } = require('./vercel-tools');
 const { promptNote, filesSection } = require('./attachments');
 
@@ -68,7 +70,7 @@ You are one specialist in a virtual team serving ONE founder who runs the whole 
 - If a wrong guess would be expensive, ask up to 3 focused questions; otherwise state your assumption and proceed.
 - **Colleagues:** use \`ask_colleague\` when another specialist's view would materially improve your answer; at most 2 per answer unless asked. \`@legal\` etc. in the founder's message means: consult that colleague.
 - **Handoffs:** use \`handoff\` to put work that belongs to another role in their inbox.
-- **Memory:** when the founder states a durable fact or decision in your area, update your notes with \`save_my_notes\` (full rewrite, under ~150 lines). Cross-role decisions also go to \`log_decision\`; company-wide facts to \`update_company_brief\`. Save only what the founder said or approved. Never save secrets or users' personal data.
+${MEMORY_RULES}
 - Write in clear markdown. Keep replies as short as the task allows.`;
 
 function labelFor(tool, input, cwd) {
@@ -92,8 +94,8 @@ function labelFor(tool, input, cwd) {
 }
 
 class AgentCrew {
-  constructor({ roles, brain, config, approvals, model, maxTurns = 40 }) {
-    Object.assign(this, { roles, brain, config, approvals, model, maxTurns });
+  constructor({ roles, brain, config, approvals, memory, model, maxTurns = 40 }) {
+    Object.assign(this, { roles, brain, config, approvals, model, maxTurns, memory: memory || new Memory(brain) });
     this.busy = new Set();
     this.controllers = new Map(); // roleId -> AbortController of the running message
     this.winding = new Map();     // roleId -> promise of the latest run (incl. stopped ones)
@@ -140,16 +142,20 @@ class AgentCrew {
     const { tool, z, createSdkMcpServer } = sdk;
     const wrap = name => async input => {
       try {
-        const out = name === 'ask_colleague' ? await run(input) : handleBrainTool(name, input, { brain: this.brain, roles: this.roles, roleId, record });
+        const out = name === 'ask_colleague' ? await run(input) : handleBrainTool(name, input, { brain: this.brain, memory: this.memory, roles: this.roles, roleId, record });
         return { content: [{ type: 'text', text: String(out ?? 'ok') }] };
       } catch (e) {
         return { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true };
       }
     };
-    const read = tool('read_brain_file', 'Read any file in the company brain, e.g. roles/legal.md or inbox/qa.md.', { path: z.string() }, wrap('read_brain_file'));
-    if (consult) return createSdkMcpServer({ name: 'crew', version: '1.0.0', tools: [read] });
+    const read = tool('read_brain_file', 'Read any file in the company brain, e.g. roles/legal.md, facts.md or files/INDEX.md.', { path: z.string() }, wrap('read_brain_file'));
+    const search = tool('search_brain', "Search everything the team knows: facts, decisions, company brief, every role's notes and inbox, conversation summaries and shared files. Use it before asking the founder.", { query: z.string() }, wrap('search_brain'));
+    if (consult) return createSdkMcpServer({ name: 'crew', version: '1.0.0', tools: [read, search] });
     return createSdkMcpServer({ name: 'crew', version: '1.0.0', tools: [
       tool('ask_colleague', 'Ask another specialist for their expert opinion and get their answer back. Include the context they need; they can see the company brain and their own linked folders/integrations (read-only), not this conversation.', { role: z.string().describe('e.g. legal, finance, engineer'), question: z.string() }, wrap('ask_colleague')),
+      tool('add_fact', 'Add a durable fact, decision or open question to the shared facts log that every role sees. Use it as soon as you learn something durable. One item per call, self-contained.', { kind: z.enum(['fact', 'decision', 'question']), text: z.string() }, wrap('add_fact')),
+      tool('add_note', 'Add a line to your own notes file (roles/<you>.md) under a section (default "Notes").', { text: z.string(), section: z.string().optional() }, wrap('add_note')),
+      search,
       tool('handoff', "Add a task to another role's inbox for later.", { role: z.string(), task: z.string() }, wrap('handoff')),
       tool('save_my_notes', 'Replace your notes file (roles/<you>.md) with updated full content. Keep useful content; condense; under ~150 lines.', { content: z.string() }, wrap('save_my_notes')),
       tool('log_decision', 'Append a decision that affects other roles to the shared decision log.', { decision: z.string() }, wrap('log_decision')),
@@ -218,6 +224,7 @@ class AgentCrew {
         ...(integrations.some(i => i.type === 'vercel') ? [['__vercel', { readonly: true }]] : []),
       ]),
       grants: this.config.grants(roleId),
+      brainReadPolicy: abs => brainReadPolicy(this.brain, roleId, abs),
     });
 
     const approved = new Set(); // signatures the founder approved in this run
@@ -271,7 +278,7 @@ class AgentCrew {
         this.appendToConversation(to, [
           { role: 'user', text: `**${this.roles[roleId].title} asked:** ${question}`, via: roleId },
           { role: 'assistant', text, via: roleId },
-        ]);
+        ], {}, 'consults');
         return `${this.roles[to].title} says:\n\n${text}`;
       } catch (e) {
         record({ type: 'consult_end', id, from: roleId, to, question, error: e.message });
@@ -340,59 +347,61 @@ class AgentCrew {
     return { text: (finalText ?? lastText) || '(no reply)', sessionId };
   }
 
-  appendToConversation(roleId, messages, patch = {}) {
-    const convo = this.brain.loadConversation(roleId);
+  appendToConversation(roleId, messages, patch = {}, threadId = 'main') {
+    const convo = this.brain.loadConversation(roleId, threadId);
     const ts = new Date().toISOString();
     for (const m of messages) convo.messages.push({ ...m, ts });
-    Object.assign(convo, patch);
-    this.brain.saveConversation(roleId, convo);
+    Object.assign(convo, patch, { updated: ts });
+    if (threadId === 'consults' && !convo.title) convo.title = 'Questions from colleagues';
+    this.brain.saveConversation(roleId, convo, threadId);
   }
 
-  async chat(roleId, userText, emit = () => {}, signal, attachments = []) {
+  async chat(roleId, userText, emit = () => {}, signal, attachments = [], threadId = 'main') {
     if (!this.roles[roleId]) throw new Error(`Unknown role: ${roleId}`);
-    if (this.busy.has(roleId)) throw new Error(`${this.roles[roleId].title} is still working on your last message`);
-    this.busy.add(roleId);
+    const key = `${roleId}/${threadId}`;
+    if (this.busy.has(key)) throw new Error(`${this.roles[roleId].title} is still working on your last message in this chat`);
+    this.busy.add(key);
     const abort = new AbortController();
     const onAbort = () => abort.abort();
     signal?.addEventListener('abort', onAbort, { once: true });
-    this.controllers.set(roleId, abort);
+    this.controllers.set(key, abort);
     // Stop must free the specialist at once. The stopped run may take a moment
     // to wind down; it finishes in the background and its result is discarded.
     const stopped = new Promise((_, reject) => abort.signal.addEventListener('abort', () => reject(new Error('Stopped.')), { once: true }));
     stopped.catch(() => {});
     try {
       // Let a previously stopped run finish shutting down first (same session).
-      const previous = this.winding.get(roleId);
+      const previous = this.winding.get(key);
       if (previous) await Promise.race([previous, new Promise(r => setTimeout(r, 5000)), stopped]);
-      const work = this.turn(roleId, userText, emit, attachments, abort);
-      this.winding.set(roleId, work.then(() => {}, () => {}));
+      const work = this.turn(roleId, userText, emit, attachments, abort, threadId);
+      this.winding.set(key, work.then(() => {}, () => {}));
       return await Promise.race([work, stopped]);
     } catch (e) {
       if (abort.signal.aborted) {
         // Keep what the founder wrote: the next message often corrects it.
-        this.appendToConversation(roleId, [{ role: 'user', text: userText, stopped: true, ...(attachments.length ? { attachments } : {}) }]);
+        this.appendToConversation(roleId, [{ role: 'user', text: userText, stopped: true, ...(attachments.length ? { attachments } : {}) }], {}, threadId);
         throw new Error('Stopped.');
       }
       throw e;
     } finally {
       signal?.removeEventListener('abort', onAbort);
-      if (this.controllers.get(roleId) === abort) this.controllers.delete(roleId);
-      this.busy.delete(roleId);
+      if (this.controllers.get(key) === abort) this.controllers.delete(key);
+      this.busy.delete(key);
     }
   }
 
   // Explicit stop (Stop button), independent of the browser connection.
-  stop(roleId) {
-    const c = this.controllers.get(roleId);
+  stop(roleId, threadId = 'main') {
+    const c = this.controllers.get(`${roleId}/${threadId}`);
     if (!c) return false;
     c.abort();
     return true;
   }
 
-  async turn(roleId, userText, emit, attachments, abort) {
+  async turn(roleId, userText, emit, attachments, abort, threadId = 'main') {
     const events = [];
     const record = ev => { if (!abort.signal.aborted) { events.push(ev); emit(ev); } };
-    const convo = this.brain.loadConversation(roleId);
+    const convo = this.brain.loadConversation(roleId, threadId);
     // Messages the founder stopped before you answered (newest last), so a
     // follow-up like "actually, not X" makes sense.
     const unanswered = [];
@@ -415,7 +424,7 @@ class AgentCrew {
     this.appendToConversation(roleId, [
       { role: 'user', text: userText, ...(attachments.length ? { attachments } : {}) },
       { role: 'assistant', text: result.text, events },
-    ], { sessionId: result.sessionId });
+    ], { sessionId: result.sessionId }, threadId);
     emit({ type: 'done', text: result.text, events });
     return result.text;
   }

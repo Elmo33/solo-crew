@@ -63,6 +63,12 @@ function normalizeRole(roles, name) {
 }
 
 // --------------------------------------------------------------- prompts
+// How every role treats shared memory (both engines use this).
+const MEMORY_RULES = `- **Shared memory: the founder wants maximum disclosure across roles.** Whenever you learn a durable fact, decision or constraint (about the founder, the company, projects, people, deadlines, preferences), write it to the shared brain immediately with \`add_fact\`; don't wait to be asked. Decisions that change how others work also go to \`log_decision\`; company-wide facts (product, pricing, channels, goals) to \`update_company_brief\`; things only your specialty needs to \`add_note\`. These writes are automatic (no approval) and the founder can review and undo them. Save what the founder said or approved, not your own unaccepted ideas.
+- **Before asking the founder anything, search the shared brain** with \`search_brain\`: facts, decisions, every role's notes, conversation summaries and shared files. Only ask if it's genuinely not there.
+- **Private list:** never write anything covered by "Never share" in private.md (shown below) to the shared brain, not even paraphrased. Keep it in this chat only. Things under "OK to share" are fine. Never write secrets, passwords, API keys, ID numbers or users' personal data anywhere.
+- Your notes file is roles/<you>.md: prefer \`add_note\` (adds a line); use \`save_my_notes\` only to reorganise the whole file.`;
+
 const APP_PROTOCOL = `## How you work in solo-crew
 
 You are one specialist in a virtual team serving ONE founder who runs the whole company alone. Act like a senior colleague who already knows the business. Never ask for something the company brain below already answers.
@@ -71,9 +77,8 @@ You are one specialist in a virtual team serving ONE founder who runs the whole 
 - If a wrong guess would be expensive, ask up to 3 focused questions; otherwise state your assumption and proceed.
 - **Colleagues:** when another specialist's view would materially improve your answer (e.g. legal risk in a marketing plan, cost of an architecture), use \`ask_colleague\`. Don't consult for trivia, and don't consult more than 2 colleagues per answer unless the founder asks. When the founder says "ask the lawyer" or similar, do it.
 - **Handoffs:** if work belongs to another role and doesn't need doing right now, use \`handoff\` to put it in their inbox instead of doing it badly.
-- **Memory:** when the founder states a durable fact or makes a decision in your area, save it with \`save_my_notes\` (rewrite your whole notes file, keeping it under ~150 lines and condensing old items). Decisions that affect other roles also go to \`log_decision\`. Company-wide facts (pricing, product, channels, goals) go to \`update_company_brief\`. Save only what the founder said or approved, not your own unaccepted suggestions. Never save secrets, API keys, or personal data about users.
+${MEMORY_RULES}
 - **What you can't do here:** you can't see the founder's codebase, files or accounts. If you need them, ask the founder to paste the relevant part.
-- "Your role file" means your notes file (roles/<you>.md), shown below; change it with \`save_my_notes\`.
 - \`@legal\`, \`@finance\` etc. in the founder's message means: consult that colleague.
 - If you have a web search tool, use it for anything current (laws, prices, competitors, platform rules) and mention sources.
 - Write in clear markdown. Keep replies as short as the task allows.`;
@@ -92,15 +97,65 @@ function teamInboxes(brain, roles) {
   return lines.length ? `\n\n<all open inbox items>\n${lines.join('\n')}\n</all open inbox items>` : '\n\n(No open inbox items across the team.)';
 }
 
+// Other roles' notes, condensed: template boilerplate removed, long notes cut
+// (the full file is always readable with read_brain_file / search_brain).
+function notesDigest(brain, roleId, roles, budget = 9000) {
+  const parts = [];
+  let used = 0;
+  for (const id of Object.keys(roles)) {
+    if (id === roleId) continue;
+    const lines = brain.read(`roles/${id}.md`).split('\n')
+      .filter(l => l.trim() && !/^\s*>/.test(l) && !/^\s*<!--.*-->\s*$/.test(l) && !/^#\s/.test(l));
+    // drop headings with nothing under them
+    const kept = lines.filter((l, i) => !/^##/.test(l) || (lines[i + 1] && !/^##/.test(lines[i + 1])));
+    if (!kept.some(l => !/^##/.test(l))) continue;
+    let text = kept.join('\n');
+    const cap = 900;
+    if (text.length > cap) text = text.slice(0, cap).replace(/\n[^\n]*$/, '') + `\n…(more in roles/${id}.md)`;
+    if (used + text.length > budget) { parts.push(`### ${id}\n(see roles/${id}.md)`); continue; }
+    used += text.length;
+    parts.push(`### ${id}\n${text}`);
+  }
+  return parts.join('\n\n');
+}
+
+function factsForContext(brain, maxEntries = 120) {
+  const t = brain.read('facts.md');
+  if (!t) return '';
+  const summary = (t.match(/## Earlier \(summary\)\n([\s\S]*?)\n## Log/) || [])[1] || '';
+  const entries = t.split('\n').filter(l => /^- \d{4}-\d\d-\d\d \[/.test(l));
+  const shown = entries.slice(-maxEntries);
+  return [
+    summary.trim() && !summary.includes('nothing archived yet') ? `Earlier (summarised):\n${summary.trim()}` : '',
+    entries.length > shown.length ? `(${entries.length - shown.length} older entries above these are in facts.md; search_brain finds them)` : '',
+    shown.join('\n'),
+  ].filter(Boolean).join('\n\n');
+}
+
 function brainContext(brain, roleId, roles) {
+  const { sharedFiles } = require('./attachments');
   const notes = brain.read(`roles/${roleId}.md`).trim();
   const inbox = brain.read(`inbox/${roleId}.md`).trim();
-  const decisions = brain.tail('decisions.md', 30).trim();
-  return `# Company brain (live files, read-only here; use tools to change them)
+  const decisions = brain.tail('decisions.md', 40).trim();
+  const privateRules = brain.read('private.md').split('\n').filter(l => !/^\s*>/.test(l)).join('\n').trim();
+  const others = sharedFiles(brain, Object.keys(roles)).filter(f => f.role !== roleId).slice(0, 15);
+  return `# Company brain (live, shared by the whole team)
 
 <company.md>
 ${brain.read('company.md').trim() || '(empty: suggest the founder fills it in with the Chief of Staff)'}
 </company.md>
+
+<private.md (what must NOT be written to shared memory)>
+${privateRules || '(no private topics listed)'}
+</private.md>
+
+<decisions.md (latest)>
+${decisions || '(none yet)'}
+</decisions.md>
+
+<facts.md (shared facts from every role, newest last)>
+${factsForContext(brain) || '(none yet)'}
+</facts.md>
 
 <roles/${roleId}.md (your notes)>
 ${notes || '(empty)'}
@@ -110,9 +165,10 @@ ${notes || '(empty)'}
 ${inbox || '(empty)'}
 </inbox/${roleId}.md>
 
-<decisions.md (latest)>
-${decisions || '(none yet)'}
-</decisions.md>${roleId === 'chief-of-staff' ? teamInboxes(brain, roles) : ''}`;
+<other roles' notes (digest)>
+${notesDigest(brain, roleId, roles) || '(nothing yet)'}
+</other roles' notes>
+${others.length ? `\n<files shared by other roles (newest first; open with Read, path under the brain folder ${brain.root})>\n${others.map(f => `- ${f.modified.slice(0, 10)} [${f.role}] ${f.name}${f.context ? `: "${f.context}"` : ''} (${f.path})`).join('\n')}\n</files shared by other roles>` : ''}${roleId === 'chief-of-staff' ? teamInboxes(brain, roles) : ''}`;
 }
 
 function systemPrompt({ roles, brain, roleId, consult = null }) {
@@ -138,7 +194,12 @@ function toolDefs({ consult }) {
     description: 'Read any file in the company brain, e.g. roles/legal.md or inbox/qa.md.',
     parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
   };
-  if (consult) return [read];
+  const search = {
+    name: 'search_brain',
+    description: 'Search everything the team knows: facts, decisions, company brief, every role\'s notes, conversation summaries and shared files.',
+    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+  };
+  if (consult) return [read, search];
   return [
     {
       name: 'ask_colleague',
@@ -149,6 +210,21 @@ function toolDefs({ consult }) {
       name: 'handoff',
       description: "Add a task to another role's inbox for later.",
       parameters: { type: 'object', properties: { role: ROLE_PARAM, task: { type: 'string', description: 'What is needed and why, one or two lines' } }, required: ['role', 'task'] },
+    },
+    {
+      name: 'add_fact',
+      description: 'Add a durable fact, decision or open question to the shared facts log (every role sees it). Use it immediately when you learn something durable. One item per call; write it so it makes sense on its own.',
+      parameters: { type: 'object', properties: { kind: { type: 'string', enum: ['fact', 'decision', 'question'] }, text: { type: 'string' } }, required: ['kind', 'text'] },
+    },
+    {
+      name: 'add_note',
+      description: 'Add a line to your own notes file (roles/<you>.md), under a section (default "Notes"). Use for things mainly your specialty needs.',
+      parameters: { type: 'object', properties: { text: { type: 'string' }, section: { type: 'string' } }, required: ['text'] },
+    },
+    {
+      name: 'search_brain',
+      description: 'Search everything the team knows: facts, decisions, company brief, every role\'s notes and inbox, conversation summaries and shared files. Use before asking the founder.',
+      parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
     },
     {
       name: 'save_my_notes',
@@ -176,72 +252,130 @@ function toolDefs({ consult }) {
 
 // Brain tools shared by both engines. Returns a string result, or null if
 // `name` isn't a brain tool.
-function handleBrainTool(name, input, { brain, roles, roleId, record }) {
+// Lines in `next` that weren't in `prev` (privacy is checked on what's new).
+function addedLines(prev, next) {
+  const before = new Set(String(prev || '').split('\n').map(l => l.trim()));
+  return String(next).split('\n').filter(l => l.trim() && !before.has(l.trim())).join('\n');
+}
+
+// Brain tools shared by both engines. Returns a string result, or null if
+// `name` isn't a brain tool. Every write goes through memory (privacy check,
+// changelog, undo).
+function handleBrainTool(name, input, { brain, memory, roles, roleId, record }) {
   const today = new Date().toISOString().slice(0, 10);
+  const { brainReadPolicy, sharedFiles } = require('./attachments');
+  const blocked = text => memory.check(text);
+  const refuse = why => `Not saved: ${why} (per private.md / secrets rules). Keep it in this chat only.`;
   switch (name) {
-      case 'handoff': {
-        const to = normalizeRole(roles, input.role);
-        if (!to) return `No role called "${input.role}".`;
-        const task = String(input.task || '').replace(/\s+/g, ' ').trim();
-        brain.append(`inbox/${to}.md`, `- [ ] ${today} from ${roleId}: ${task}`);
-        record({ type: 'handoff', from: roleId, to, task });
-        return `Added to ${roles[to].title}'s inbox.`;
+    case 'handoff': {
+      const to = normalizeRole(roles, input.role);
+      if (!to) return `No role called "${input.role}".`;
+      const task = String(input.task || '').replace(/\s+/g, ' ').trim();
+      const why = blocked(task); if (why) return refuse(why);
+      memory.appendLine(`inbox/${to}.md`, `- [ ] ${today} from ${roleId}: ${task}`, { by: roleId, summary: `task for ${to}: ${task}` });
+      record({ type: 'handoff', from: roleId, to, task });
+      return `Added to ${roles[to].title}'s inbox.`;
+    }
+    case 'add_fact': {
+      const { added, skipped } = memory.addFacts([{ kind: input.kind, text: input.text }], { role: roleId, via: 'agent' });
+      if (skipped.private.length) return refuse(skipped.private[0]);
+      if (!added.length) return skipped.duplicate ? 'Already in the shared facts; nothing to add.' : 'Nothing saved (too short).';
+      record({ type: 'memory', role: roleId, file: 'facts.md', summary: added[0].text });
+      return 'Saved to the shared facts.';
+    }
+    case 'add_note': {
+      const text = String(input.text || '').replace(/\s+/g, ' ').trim();
+      if (text.length < 3) return 'Empty note; nothing saved.';
+      const why = blocked(text); if (why) return refuse(why);
+      const section = String(input.section || 'Notes').replace(/[#\n]/g, '').trim() || 'Notes';
+      const rel = `roles/${roleId}.md`;
+      const lines = brain.read(rel).split('\n');
+      const line = `- ${today} ${text}`;
+      const h = lines.findIndex(l => l.trim().toLowerCase() === `## ${section.toLowerCase()}`);
+      if (h < 0) { if (lines.length && lines[lines.length - 1].trim()) lines.push(''); lines.push(`## ${section}`, line); }
+      else {
+        let end = h + 1;
+        while (end < lines.length && !/^##\s/.test(lines[end])) end++;
+        while (end > h + 1 && !lines[end - 1].trim()) end--;
+        lines.splice(end, 0, line);
       }
-      case 'save_my_notes': {
-        const content = String(input.content || '');
-        if (content.trim().length < 10) return 'Refused: notes would be (almost) empty. Send the full file content.';
-        brain.write(`roles/${roleId}.md`, content.endsWith('\n') ? content : content + '\n');
-        record({ type: 'memory', role: roleId, file: `roles/${roleId}.md`, summary: 'Updated notes' });
-        return 'Notes saved.';
-      }
-      case 'log_decision': {
-        const d = String(input.decision || '').replace(/\s+/g, ' ').trim();
-        if (!d) return 'Empty decision; nothing logged.';
-        brain.append('decisions.md', `- ${today} [${roleId}] ${d}`);
-        record({ type: 'memory', role: roleId, file: 'decisions.md', summary: d });
-        return 'Decision logged.';
-      }
-      case 'update_company_brief': {
-        const content = String(input.content || '');
-        if (content.trim().length < 50) return 'Refused: brief would be (almost) empty. Send the full file content.';
-        brain.write('company.md', content.endsWith('\n') ? content : content + '\n');
-        record({ type: 'memory', role: roleId, file: 'company.md', summary: 'Updated company brief' });
-        return 'Company brief updated.';
-      }
-      case 'complete_inbox_task': {
-        const file = `inbox/${roleId}.md`;
-        const lines = brain.read(file).split('\n');
-        const needle = String(input.match || '').toLowerCase();
-        const i = lines.findIndex(l => /^\s*- \[ \]/.test(l) && needle && l.toLowerCase().includes(needle));
-        if (i < 0) return 'No open task matched.';
-        lines[i] = lines[i].replace('- [ ]', '- [x]') + ` → ${String(input.outcome || 'done').trim()}`;
-        brain.write(file, lines.join('\n'));
-        record({ type: 'memory', role: roleId, file, summary: 'Completed inbox task' });
-        return 'Task marked done.';
-      }
-      case 'read_brain_file':
-        return brain.read(input.path, '(file does not exist)') || '(empty file)';
-      default:
-        return null;
+      memory.write(rel, lines.join('\n').replace(/\n*$/, '\n'), { by: roleId, summary: `note (${section}): ${text}` });
+      record({ type: 'memory', role: roleId, file: rel, summary: text });
+      return 'Note added.';
+    }
+    case 'search_brain': {
+      const hits = memory.search(String(input.query || ''), { role: roleId, sharedFiles: sharedFiles(brain, Object.keys(roles)) });
+      if (!hits.length) return 'No matches in the shared brain. If you need this, ask the founder (and save the answer with add_fact).';
+      return hits.map(h => `[${h.source}:${h.line}]\n${h.text}`).join('\n\n');
+    }
+    case 'save_my_notes': {
+      const content = String(input.content || '');
+      if (content.trim().length < 10) return 'Refused: notes would be (almost) empty. Send the full file content.';
+      const rel = `roles/${roleId}.md`;
+      const why = blocked(addedLines(brain.read(rel), content)); if (why) return refuse(why);
+      memory.write(rel, content.endsWith('\n') ? content : content + '\n', { by: roleId, summary: 'rewrote notes' });
+      record({ type: 'memory', role: roleId, file: rel, summary: 'Updated notes' });
+      return 'Notes saved.';
+    }
+    case 'log_decision': {
+      const d = String(input.decision || '').replace(/\s+/g, ' ').trim();
+      if (!d) return 'Empty decision; nothing logged.';
+      const why = blocked(d); if (why) return refuse(why);
+      memory.appendLine('decisions.md', `- ${today} [${roleId}] ${d}`, { by: roleId, summary: `decision: ${d}` });
+      record({ type: 'memory', role: roleId, file: 'decisions.md', summary: d });
+      return 'Decision logged.';
+    }
+    case 'update_company_brief': {
+      const content = String(input.content || '');
+      if (content.trim().length < 50) return 'Refused: brief would be (almost) empty. Send the full file content.';
+      const why = blocked(addedLines(brain.read('company.md'), content)); if (why) return refuse(why);
+      memory.write('company.md', content.endsWith('\n') ? content : content + '\n', { by: roleId, summary: 'updated company brief' });
+      record({ type: 'memory', role: roleId, file: 'company.md', summary: 'Updated company brief' });
+      return 'Company brief updated.';
+    }
+    case 'complete_inbox_task': {
+      const file = `inbox/${roleId}.md`;
+      const lines = brain.read(file).split('\n');
+      const needle = String(input.match || '').toLowerCase();
+      const i = lines.findIndex(l => /^\s*- \[ \]/.test(l) && needle && l.toLowerCase().includes(needle));
+      if (i < 0) return 'No open task matched.';
+      const outcome = String(input.outcome || 'done').trim();
+      const why = blocked(outcome); if (why) return refuse(why);
+      lines[i] = lines[i].replace('- [ ]', '- [x]') + ` → ${outcome}`;
+      memory.write(file, lines.join('\n'), { by: roleId, summary: `completed task: ${lines[i].slice(0, 120)}` });
+      record({ type: 'memory', role: roleId, file, summary: 'Completed inbox task' });
+      return 'Task marked done.';
+    }
+    case 'read_brain_file': {
+      let full;
+      try { full = brain.resolve(String(input.path || '')); } catch (e) { return `Error: ${e.message}`; }
+      const why = brainReadPolicy(brain, roleId, full);
+      if (why) return `Not readable: ${why}.`;
+      return brain.read(input.path, '(file does not exist)') || '(empty file)';
+    }
+    default:
+      return null;
   }
 }
 
 // ------------------------------------------------------------------ crew
 class Crew {
-  constructor({ roles, brain, provider, maxSteps = 8, historyLimit = 30 }) {
-    Object.assign(this, { roles, brain, provider, maxSteps, historyLimit });
+  constructor({ roles, brain, provider, memory, maxSteps = 8, historyLimit = 30 }) {
+    const { Memory } = require('./memory');
+    Object.assign(this, { roles, brain, provider, maxSteps, historyLimit, memory: memory || new Memory(brain) });
     this.busy = new Set();
   }
 
   // Run one founder message through an agent. emit(event) streams progress.
-  async chat(roleId, userText, emit = () => {}, signal, attachments = []) {
+  async chat(roleId, userText, emit = () => {}, signal, attachments = [], threadId = 'main') {
     if (!this.roles[roleId]) throw new Error(`Unknown role: ${roleId}`);
-    if (this.busy.has(roleId)) throw new Error(`${this.roles[roleId].title} is still working on your last message`);
-    this.busy.add(roleId);
+    const key = `${roleId}/${threadId}`;
+    if (this.busy.has(key)) throw new Error(`${this.roles[roleId].title} is still working on your last message in this chat`);
+    this.busy.add(key);
     const events = [];
     const record = ev => { if (ev.type !== 'thinking') events.push(ev); emit(ev); };
     try {
-      const convo = this.brain.loadConversation(roleId);
+      const convo = this.brain.loadConversation(roleId, threadId);
       const history = convo.messages.slice(-this.historyLimit).map(m => ({ role: m.role, text: m.text }));
       // Some APIs reject a history starting with an assistant turn.
       while (history.length && history[0].role !== 'user') history.shift();
@@ -258,21 +392,23 @@ class Crew {
       this.appendToConversation(roleId, [
         { role: 'user', text: userText, ...(attachments.length ? { attachments } : {}) },
         { role: 'assistant', text, events },
-      ]);
+      ], threadId);
       emit({ type: 'done', text, events });
       return text;
     } finally {
-      this.busy.delete(roleId);
+      this.busy.delete(key);
     }
   }
 
   stop() { return false; } // the plain chat engine stops via the request's abort signal
 
-  appendToConversation(roleId, messages) {
-    const convo = this.brain.loadConversation(roleId);
+  appendToConversation(roleId, messages, threadId = 'main') {
+    const convo = this.brain.loadConversation(roleId, threadId);
     const ts = new Date().toISOString();
     for (const m of messages) convo.messages.push({ ...m, ts });
-    this.brain.saveConversation(roleId, convo);
+    convo.updated = ts;
+    if (threadId === 'consults' && !convo.title) convo.title = 'Questions from colleagues';
+    this.brain.saveConversation(roleId, convo, threadId);
   }
 
   async loop({ roleId, history, consult, record, depth, signal }) {
@@ -336,15 +472,15 @@ class Crew {
         this.appendToConversation(to, [
           { role: 'user', text: `**${this.roles[roleId].title} asked:** ${question}`, via: roleId },
           { role: 'assistant', text: answer, via: roleId },
-        ]);
+        ], 'consults');
         return `${this.roles[to].title} says:\n\n${answer}`;
       }
       default: {
-        const out = handleBrainTool(call.name, input, { brain: b, roles: this.roles, roleId, record });
+        const out = handleBrainTool(call.name, input, { brain: b, memory: this.memory, roles: this.roles, roleId, record });
         return out ?? `Unknown tool ${call.name}`;
       }
     }
   }
 }
 
-module.exports = { loadRoles, normalizeRole, systemPrompt, brainContext, handleBrainTool, toolDefs, ROLE_META, APP_PROTOCOL, CONSULT_PROTOCOL, Crew };
+module.exports = { loadRoles, normalizeRole, systemPrompt, brainContext, handleBrainTool, toolDefs, ROLE_META, APP_PROTOCOL, CONSULT_PROTOCOL, MEMORY_RULES, Crew };

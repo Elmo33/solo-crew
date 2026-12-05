@@ -7,6 +7,8 @@ const state = {
   roles: [],
   byId: {},
   current: null,
+  thread: null,   // null = a new chat that hasn't been sent yet
+  threads: {},    // role -> [{ id, title, updated, messages }]
   config: null,
   sending: new Set(),
   brainFile: null,
@@ -33,70 +35,147 @@ async function api(path, opts = {}) {
 }
 
 // ------------------------------------------------------------ sidebar
+// Specialists are collapsible: open one to see its chats and start a new one.
+const expanded = new Set(JSON.parse(localStorage.getItem('crew.expanded') || '[]'));
+const showAll = new Set();
+const keyOf = (role, thread) => `${role}/${thread || 'new'}`;
+const curKey = () => keyOf(state.current, state.thread);
+const roleBusy = role => [...state.sending].some(k => k.startsWith(role + '/'));
+const relTime = iso => {
+  const s = (Date.now() - new Date(iso)) / 1000;
+  if (!iso || isNaN(s)) return '';
+  return s < 60 ? 'now' : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : s < 604800 ? `${Math.floor(s / 86400)}d` : new Date(iso).toLocaleDateString();
+};
+
+function threadsHtml(r) {
+  const list = (state.threads[r.id] || []).filter(t => t.messages || t.id === state.thread);
+  const limit = showAll.has(r.id) ? Infinity : 6;
+  const isNew = state.current === r.id && !state.thread;
+  return `<div class="threads" role="group" aria-label="${esc(r.title)} chats">
+    <button class="thread new${isNew ? ' active' : ''}" data-new-chat="${r.id}">＋ New chat</button>
+    ${list.slice(0, limit).map(t => {
+      const active = state.current === r.id && state.thread === t.id;
+      return `<button class="thread${active ? ' active' : ''}${t.id === 'consults' ? ' consults' : ''}" data-thread="${r.id}|${t.id}" title="${esc(t.title)}"${active ? ' aria-current="page"' : ''}>
+        <span class="t-title">${t.id === 'consults' ? '💬 ' : ''}${esc(t.title)}</span>
+        ${state.sending.has(keyOf(r.id, t.id)) ? '<span class="dot busy"></span>' : `<span class="t-time">${relTime(t.updated)}</span>`}
+      </button>`;
+    }).join('')}
+    ${list.length > limit ? `<button class="thread more" data-show-all="${r.id}">Show all ${list.length} chats</button>` : ''}
+  </div>`;
+}
+
 function renderRoles() {
   const groups = {};
   for (const r of state.roles) (groups[r.group] ||= []).push(r);
   $('#roles').innerHTML = Object.entries(groups).map(([g, rs]) => `
     <div class="group" data-group="${esc(g)}"><div class="group-name">${esc(g)}</div>
-      ${rs.map(r => `
-        <button class="role ${r.id === state.current ? 'active' : ''}" data-role="${r.id}" title="${esc(r.tagline)}"${r.id === state.current ? ' aria-current="page"' : ''}>
+      ${rs.map(r => {
+        const open = expanded.has(r.id);
+        return `<div class="member${open ? ' open' : ''}">
+        <button class="role ${r.id === state.current ? 'active' : ''}" data-role="${r.id}" aria-expanded="${open}" title="${esc(r.tagline)}">
           <span class="role-icon">${r.icon}</span>
           <span class="role-text"><span class="role-name">${esc(r.title)}</span><span class="role-tag">${esc(r.tagline)}</span></span>
-          ${state.sending.has(r.id) ? '<span class="dot busy" title="working…"></span>' : ''}
+          ${roleBusy(r.id) ? '<span class="dot busy" title="working…"></span>' : ''}
           ${r.inbox ? `<span class="badge" title="${r.inbox} open inbox task(s)">${r.inbox}</span>` : ''}
-        </button>`).join('')}
+          <span class="chev" aria-hidden="true">›</span>
+        </button>
+        ${open ? threadsHtml(r) : ''}
+      </div>`;
+      }).join('')}
     </div>`).join('');
 }
+
+async function loadThreads(role) {
+  state.threads[role] = await api(`/api/threads/${role}`);
+  return state.threads[role];
+}
+function saveExpanded() { localStorage.setItem('crew.expanded', JSON.stringify([...expanded])); }
 
 async function refreshRoles() {
   state.roles = await api('/api/roles');
   state.byId = Object.fromEntries(state.roles.map(r => [r.id, r]));
+  await Promise.all([...expanded].filter(r => state.byId[r]).map(loadThreads));
   renderRoles();
   if (state.current) renderHints();
 }
 
-$('#roles').addEventListener('click', e => {
+$('#roles').addEventListener('click', async e => {
+  const nc = e.target.closest('[data-new-chat]');
+  if (nc) return openChat(nc.dataset.newChat, null);
+  const th = e.target.closest('[data-thread]');
+  if (th) { const [role, id] = th.dataset.thread.split('|'); return openChat(role, id); }
+  const more = e.target.closest('[data-show-all]');
+  if (more) { showAll.add(more.dataset.showAll); return renderRoles(); }
   const btn = e.target.closest('[data-role]');
-  if (btn) selectRole(btn.dataset.role);
+  if (!btn) return;
+  const role = btn.dataset.role;
+  if (expanded.has(role) && role === state.current) { expanded.delete(role); saveExpanded(); return renderRoles(); }
+  expanded.add(role); saveExpanded();
+  const list = await loadThreads(role);
+  if (role !== state.current) {
+    const last = localStorage.getItem(`crew.thread.${role}`);
+    const pick = list.find(t => t.id === last && t.messages) || list.find(t => t.messages && t.id !== 'consults');
+    return openChat(role, pick ? pick.id : null);
+  }
+  renderRoles();
 });
 
 // --------------------------------------------------------------- chat
-const drafts = {}; // unsent text per role
+const drafts = {}; // unsent text per chat
+// Backwards-compatible entry point: open a specialist's most recent chat.
 async function selectRole(id) {
+  if (!expanded.has(id)) { expanded.add(id); saveExpanded(); }
+  const list = state.threads[id] || await loadThreads(id);
+  const last = localStorage.getItem(`crew.thread.${id}`);
+  const pick = state.current === id && (state.thread === null || list.some(t => t.id === state.thread)) ? state.thread
+    : (list.find(t => t.id === last && t.messages) || list.find(t => t.messages && t.id !== 'consults'))?.id ?? null;
+  return openChat(id, pick);
+}
+
+async function openChat(role, thread) {
   if (!(await confirmLeaveBrain())) return;
-  if (state.current) drafts[state.current] = $('#input').value;
-  state.current = id;
-  $('#input').value = drafts[id] || '';
+  if (state.current) drafts[curKey()] = $('#input').value;
+  state.current = role;
+  state.thread = thread;
+  if (!expanded.has(role)) { expanded.add(role); saveExpanded(); }
+  if (!state.threads[role]) await loadThreads(role);
+  $('#input').value = drafts[curKey()] || '';
   autosize();
-  localStorage.setItem('crew.role', id);
+  localStorage.setItem('crew.role', role);
+  if (thread) localStorage.setItem(`crew.thread.${role}`, thread);
   showView('chat');
   document.body.classList.remove('nav-open');
-  const r = state.byId[id];
+  const r = state.byId[role];
+  const t = (state.threads[role] || []).find(x => x.id === thread);
   $('#chatView').dataset.group = r.group;
   $('#roleIcon').textContent = r.icon;
-  $('#roleTitle').textContent = r.title;
-  $('#roleTagline').textContent = r.tagline;
+  $('#roleTitle').textContent = thread ? (t?.title || 'Chat') : 'New chat';
+  $('#roleTagline').textContent = `${r.title}: ${r.tagline}`;
+  $('#renameChatBtn').hidden = !thread || thread === 'consults';
+  $('#archiveChatBtn').hidden = !thread;
   $('#input').placeholder = `Message ${r.title}…`;
   renderRoles();
+  ($('#roles .thread.active') || $('#roles .role.active'))?.scrollIntoView({ block: 'nearest' });
   renderHints();
   renderTray();
   $('#filesPanel').hidden = true;
-  const convo = await api(`/api/conversations/${id}`);
-  if (state.current !== id) return;
   const box = $('#messages');
+  const convo = thread ? await api(`/api/threads/${role}/${thread}`).catch(() => ({ messages: [] })) : { messages: [] };
+  if (state.current !== role || state.thread !== thread) return;
   box.innerHTML = '';
-  if (!convo.messages.length) box.innerHTML = emptyState(r);
+  if (!convo.messages.length) box.innerHTML = emptyState(r, !thread);
   for (const m of convo.messages) box.appendChild(messageEl(m));
-  if (state.sending.has(id)) box.appendChild(pendingEl(id));
+  if (state.sending.has(curKey())) box.appendChild(pendingEl(curKey()));
   scrollDown(true);
   updateComposer();
   $('#input').focus();
 }
 
-function emptyState(r) {
+function emptyState(r, fresh) {
   const extra = r.id === 'chief-of-staff' && state.config?.unfilled
     ? '<p>Your company brief is still empty. Say <b>"let\'s set up the company brief"</b> and I\'ll interview you; every specialist reads it.</p>' : '';
   return `<div class="empty"><div class="head-avatar">${r.icon}</div><h2>${esc(r.title)}</h2><p class="muted">${esc(r.tagline)}.</p>${extra}
+    ${fresh ? '<p class="muted small">New chat. It starts from the shared brain (everything the team knows) instead of an old chat history, so it\'s quicker and cheaper.</p>' : ''}
     <p class="muted small">I can consult any colleague. Try “ask legal …” or type <b>@</b> to mention one.</p></div>`;
 }
 
@@ -197,9 +276,9 @@ function messageEl(m) {
 
 // Live progress for in-flight messages, kept per role so switching tabs is safe.
 const pending = {}; // roleId -> { events: [], text }
-function pendingEl(roleId) {
-  const p = pending[roleId] || { events: [] };
-  const r = state.byId[roleId];
+function pendingEl(key) {
+  const p = pending[key] || { events: [] };
+  const r = state.byId[key.split('/')[0]];
   const el = document.createElement('div');
   el.className = 'msg assistant pending';
   el.id = 'pending';
@@ -209,12 +288,11 @@ function pendingEl(roleId) {
     <div class="bubble typing"><span></span><span></span><span></span></div></div>`;
   return el;
 }
-function refreshPending(roleId) {
-  if (state.current !== roleId) return;
+function refreshPending(key) {
+  if (curKey() !== key) return;
   const old = $('#pending');
-  const el = pendingEl(roleId);
+  const el = pendingEl(key);
   if (old) old.replaceWith(el); else $('#messages').appendChild(el);
-  // keep consult cards that the user opened, open
   scrollDown();
 }
 
@@ -225,7 +303,7 @@ function scrollDown(force) {
 }
 
 function updateComposer() {
-  const busy = state.sending.has(state.current);
+  const busy = state.sending.has(curKey());
   $('#sendBtn').disabled = !busy && !state.config?.configured;
   $('#sendBtn').textContent = busy ? 'Stop' : 'Send';
   $('#sendBtn').classList.toggle('stop', busy);
@@ -234,29 +312,42 @@ function updateComposer() {
 async function send(text) {
   const roleId = state.current;
   const tray = trays[roleId] || [];
-  const files = tray.filter(f => f.status === 'ready').map(f => ({ name: f.name, path: f.path, size: f.size, type: f.type }));
-  if ((!text.trim() && !files.length) || state.sending.has(roleId)) return;
+  const files = tray.filter(f => f.status === 'ready').map(f => ({ name: f.name, path: f.path, size: f.size, type: f.type, private: Boolean(f.private) }));
+  if ((!text.trim() && !files.length) || state.sending.has(curKey())) return;
   if (tray.some(f => f.status === 'uploading')) { toast('Wait for the files to finish uploading'); return; }
+  // A new chat is only created when its first message is sent.
+  if (!state.thread) {
+    const t = await api(`/api/threads/${roleId}`, { method: 'POST', body: JSON.stringify({}) });
+    state.thread = t.id;
+    localStorage.setItem(`crew.thread.${roleId}`, t.id);
+    (state.threads[roleId] ||= []).unshift({ ...t, title: text.trim() ? text.trim().slice(0, 48) : 'New chat', messages: 1 });
+    $('#roleTitle').textContent = state.threads[roleId][0].title;
+    $('#renameChatBtn').hidden = false;
+    $('#archiveChatBtn').hidden = false;
+  }
+  const threadId = state.thread;
+  const key = keyOf(roleId, threadId);
   trays[roleId] = [];
   renderTray();
-  state.sending.add(roleId);
-  pending[roleId] = { events: [] };
+  state.sending.add(key);
+  pending[key] = { events: [] };
   const box = $('#messages');
   box.querySelector('.empty')?.remove();
   box.appendChild(messageEl({ role: 'user', text, attachments: files }));
-  refreshPending(roleId);
+  refreshPending(key);
   scrollDown(true);
   updateComposer(); renderRoles();
 
   let finalMsg = null;
   const ac = new AbortController();
-  pending[roleId].abort = () => {
-    fetch(`/api/chat/${roleId}/stop`, { method: 'POST', headers: HEADERS }).catch(() => {});
+  pending[key].abort = () => {
+    fetch(`/api/chat/${roleId}/stop`, { method: 'POST', headers: HEADERS, body: JSON.stringify({ thread: threadId }) }).catch(() => {});
     ac.abort();
   };
   try {
     const res = await fetch(`/api/chat/${roleId}`, {
-      method: 'POST', headers: HEADERS, body: JSON.stringify({ text, attachments: files.map(f => f.path) }), signal: ac.signal,
+      method: 'POST', headers: HEADERS, signal: ac.signal,
+      body: JSON.stringify({ text, thread: threadId, attachments: files.map(f => f.path), privateAttachments: files.filter(f => f.private).map(f => f.path) }),
     });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
     const reader = res.body.getReader();
@@ -274,25 +365,25 @@ async function send(text) {
         const ev = JSON.parse(line.slice(6));
         if (ev.type === 'done') finalMsg = { role: 'assistant', text: ev.text, events: ev.events };
         else if (ev.type === 'error') throw new Error(ev.error);
-        else if (ev.type === 'thinking') { pending[roleId].thinking = ev.text; refreshPending(roleId); }
+        else if (ev.type === 'thinking') { pending[key].thinking = ev.text; refreshPending(key); }
         else if (ev.type === 'approval_request') showApproval(ev);
         else if (ev.type === 'approval_done') closeApproval(ev.id);
-        else { pending[roleId].events.push(ev); refreshPending(roleId); }
+        else { pending[key].events.push(ev); refreshPending(key); }
       }
     }
     if (!finalMsg) throw new Error('Connection closed before the reply finished.');
   } catch (e) {
     finalMsg = ac.signal.aborted
-      ? { role: 'assistant', text: '_Stopped. Your message is kept: send a follow-up to correct or add to it._', events: pending[roleId].events, error: true }
-      : { role: 'assistant', text: `⚠️ **Something went wrong:** ${e.message}`, events: pending[roleId].events, error: true };
+      ? { role: 'assistant', text: '_Stopped. Your message is kept: send a follow-up to correct or add to it._', events: pending[key].events, error: true }
+      : { role: 'assistant', text: `⚠️ **Something went wrong:** ${e.message}`, events: pending[key].events, error: true };
   } finally {
-    state.sending.delete(roleId);
-    delete pending[roleId];
+    state.sending.delete(key);
+    delete pending[key];
   }
-  // If you're looking at a colleague who was just consulted, show the new exchange.
+  // If you're looking at a colleague's "Questions from colleagues" chat, show the new exchange.
   const consulted = (finalMsg.events || []).some(ev => ev.type === 'consult_end' && ev.to === state.current);
-  if (state.current !== roleId && consulted && !state.sending.has(state.current)) selectRole(state.current);
-  if (state.current === roleId) {
+  if (curKey() !== key && consulted && state.thread === 'consults' && !state.sending.has(curKey())) openChat(state.current, 'consults');
+  if (curKey() === key) {
     $('#pending')?.remove();
     const el = messageEl(finalMsg);
     if (finalMsg.error) el.classList.add('error');
@@ -306,15 +397,16 @@ async function send(text) {
 
 $('#composer').addEventListener('submit', e => {
   e.preventDefault();
-  if (state.sending.has(state.current)) {
-    if (e.submitter === $('#sendBtn')) pending[state.current]?.abort?.();
+  if (state.sending.has(curKey())) {
+    if (e.submitter === $('#sendBtn')) pending[curKey()]?.abort?.();
     return;
   }
   const input = $('#input');
   const text = input.value;
   const ready = (trays[state.current] || []).some(f => f.status === 'ready');
-  if ((!text.trim() && !ready) || state.sending.has(state.current)) return;
+  if (!text.trim() && !ready) return;
   input.value = ''; autosize();
+  drafts[curKey()] = '';
   send(text);
 });
 $('#input').addEventListener('keydown', e => {
@@ -355,11 +447,24 @@ function insertMention(id) {
   renderHints();
 }
 
-$('#newChatBtn').addEventListener('click', async () => {
-  if (state.sending.has(state.current)) return;
-  if (!confirm('Start a new conversation? The current one is archived in the brain folder.')) return;
-  await api(`/api/conversations/${state.current}`, { method: 'DELETE' });
-  selectRole(state.current);
+$('#newChatBtn').addEventListener('click', () => openChat(state.current, null));
+$('#renameChatBtn').addEventListener('click', async () => {
+  const t = (state.threads[state.current] || []).find(x => x.id === state.thread);
+  const title = prompt('Name this chat', t?.title || '');
+  if (title === null || !title.trim()) return;
+  await api(`/api/threads/${state.current}/${state.thread}`, { method: 'PATCH', body: JSON.stringify({ title }) });
+  await loadThreads(state.current);
+  $('#roleTitle').textContent = title.trim();
+  renderRoles();
+});
+$('#archiveChatBtn').addEventListener('click', async () => {
+  if (state.sending.has(curKey())) return toast('Stop the reply first');
+  if (!confirm('Archive this chat? It disappears from the list but is kept in the brain folder (conversations/archive). What the team learned from it stays in shared memory.')) return;
+  await api(`/api/threads/${state.current}/${state.thread}`, { method: 'DELETE' });
+  const list = await loadThreads(state.current);
+  const next = list.find(t => t.messages && t.id !== 'consults');
+  toast('Chat archived');
+  openChat(state.current, next ? next.id : null);
 });
 
 // -------------------------------------------------------------- brain
@@ -367,6 +472,8 @@ function showView(v) {
   $('#chatView').hidden = v !== 'chat';
   $('#brainView').hidden = v !== 'brain';
   $('#integrationsView').hidden = v !== 'integrations';
+  $('#memoryView').hidden = v !== 'memory';
+  $('#memoryBtn').classList.toggle('active', v === 'memory');
   $('#brainBtn').classList.toggle('active', v === 'brain');
   $('#integrationsBtn').classList.toggle('active', v === 'integrations');
 }
@@ -420,7 +527,7 @@ $('#brainEditor').addEventListener('keydown', e => {
 window.addEventListener('beforeunload', e => { if (state.brainDirty || state.sending.size) { e.preventDefault(); e.returnValue = ''; } });
 
 // mobile nav
-for (const id of ['#menuBtn', '#menuBtn2', '#menuBtn3']) $(id).addEventListener('click', e => { e.stopPropagation(); document.body.classList.toggle('nav-open'); });
+for (const id of ['#menuBtn', '#menuBtn2', '#menuBtn3', '#menuBtn4']) $(id).addEventListener('click', e => { e.stopPropagation(); document.body.classList.toggle('nav-open'); });
 $('#main').addEventListener('click', () => document.body.classList.remove('nav-open'));
 
 // ------------------------------------------------------------- config
@@ -486,7 +593,8 @@ function chipHtml(item, { removable = false, openable = false } = {}) {
     <span class="thumb">${thumb && isImg(item.type) ? `<img src="${thumb}" alt="">` : fileIcon(item.type)}</span>
     <span class="meta"><span class="name" title="${esc(item.name)}">${esc(item.name)}</span><span class="size">${status}</span></span>
     ${openable && item.path ? `<button type="button" class="open" data-open title="Open ${esc(item.name)}" aria-label="Open ${esc(item.name)}">${OPEN_ICON}</button>` : ''}
-    ${removable ? `<button type="button" class="x" data-remove title="Remove" aria-label="Remove ${esc(item.name)}">✕</button>` : ''}
+    ${removable ? `<button type="button" class="lock${item.private ? ' on' : ''}" data-private title="${item.private ? 'Private to this specialist (click to share with the team)' : 'Shared with the team (click to keep private to this specialist)'}" aria-pressed="${Boolean(item.private)}" aria-label="Keep ${esc(item.name)} private">${item.private ? '🔒' : '👥'}</button>
+      <button type="button" class="x" data-remove title="Remove" aria-label="Remove ${esc(item.name)}">✕</button>` : ''}
   </div>`;
 }
 
@@ -499,6 +607,11 @@ function renderTray() {
 $('#tray').addEventListener('click', e => {
   const chip = e.target.closest('.file-chip');
   if (!chip) return;
+  if (e.target.closest('[data-private]')) {
+    const item = (trays[state.current] || []).find(t => t.id === chip.dataset.fileId);
+    if (item) { item.private = !item.private; renderTray(); }
+    return;
+  }
   if (e.target.closest('[data-remove]')) {
     const tray = trays[state.current] || [];
     const i = tray.findIndex(t => t.id === chip.dataset.fileId);
@@ -598,6 +711,108 @@ $('#chatView').addEventListener('drop', e => {
 // Dropping a file anywhere else must not navigate away from the app.
 window.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
 window.addEventListener('drop', e => { if (hasFiles(e)) e.preventDefault(); });
+
+// ------------------------------------------------------- shared memory
+const mem = { data: null, poll: null };
+async function openMemory() {
+  if (!(await confirmLeaveBrain())) return;
+  state.brainDirty = false;
+  showView('memory');
+  document.body.classList.remove('nav-open');
+  await reloadMemory();
+}
+async function reloadMemory() {
+  mem.data = await api('/api/memory');
+  renderMemory();
+  updateMemoryBadge();
+  clearTimeout(mem.poll);
+  if (mem.data.backfill.running && !$('#memoryView').hidden) mem.poll = setTimeout(reloadMemory, 2000);
+}
+function updateMemoryBadge(d = mem.data) {
+  if (!d) return;
+  const n = (d.pendingBackfill.length ? 1 : 0) + (d.pendingUploads.length ? 1 : 0);
+  $('#memoryBadge').hidden = !n;
+  $('#memoryBadge').textContent = n;
+}
+const ago = iso => {
+  if (!iso) return 'never';
+  const s = (Date.now() - new Date(iso)) / 1000;
+  return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : new Date(iso).toLocaleDateString();
+};
+function renderMemory() {
+  const d = mem.data;
+  const roleName = id => state.byId[id]?.title || id;
+  const steps = [];
+  if (d.pendingBackfill.length || d.backfill.running) {
+    const total = d.pendingBackfill.reduce((n, r) => n + r.messages - r.captured, 0);
+    steps.push(`<div class="form-card">
+      <h3>Learn from your past chats</h3>
+      <p class="muted small">Reads your existing chats once and copies the durable facts, decisions and open questions into <code>facts.md</code>, so every role knows them. Things on your private list are skipped. Your chats themselves are not changed. Every addition shows up in the changelog below with Undo.</p>
+      ${d.backfill.running
+        ? `<p><span class="spinner"></span> Reading past chats: ${d.backfill.done} of ${d.backfill.total} parts, ${d.backfill.added} facts added so far.</p>`
+        : `<div class="access-summary">${d.pendingBackfill.map(r => `<span class="role-pill" data-group="${esc(state.byId[r.role]?.group || 'Other')}">${state.byId[r.role]?.icon || ''} ${esc(roleName(r.role))}: ${r.messages - r.captured} messages</span>`).join('')}</div>
+           <div class="form-actions"><button class="primary" data-backfill>Extract facts from ${total} past messages</button></div>`}
+      ${d.backfill.error ? `<p class="form-error">Stopped: ${esc(d.backfill.error)}. Click again to continue where it stopped.</p>` : ''}
+    </div>`);
+  }
+  if (d.pendingUploads.length) {
+    steps.push(`<div class="form-card">
+      <h3>Share your existing uploads</h3>
+      <p class="muted small">New uploads are shared with every role automatically. These ${d.pendingUploads.length} were uploaded before, so they're still private to one role. Ticked files will be shared. Files that look like a private topic start unticked.</p>
+      <div class="list">${d.pendingUploads.map(f => `
+        <label class="row"><input type="checkbox" data-share-file="${esc(f.path)}"${f.suggestPrivate ? '' : ' checked'}>
+          <span class="row-icon">${fileIcon(f.type)}</span>
+          <span class="row-main"><span class="row-title">${esc(f.name)} <span class="role-pill" data-group="${esc(state.byId[f.role]?.group || 'Other')}">${esc(roleName(f.role))}</span></span>
+            <span class="muted small">${f.context ? `"${esc(f.context)}"` : 'no description'}${f.suggestPrivate ? ` <span class="pill write">${esc(f.suggestPrivate)}</span>` : ''}</span></span>
+        </label>`).join('')}</div>
+      <div class="form-actions"><button class="primary" data-apply-uploads>Apply</button></div>
+    </div>`);
+  }
+  const changes = d.changes.map(c => `
+    <div class="row">
+      <span class="row-icon">${c.by === 'founder' ? '👤' : state.byId[c.by]?.icon || '🧠'}</span>
+      <div class="row-main"><div class="row-title">${esc(c.summary)}</div>
+        <div class="muted small">${esc(roleName(c.by))}, <code>${esc(c.file)}</code>, ${ago(c.at)}</div></div>
+      <div class="row-actions">${c.undoes ? '<span class="pill">Undo</span>' : c.undone ? '<span class="pill">Undone</span>' : `<button class="ghost" data-undo="${esc(c.id)}">Undo</button>`}</div>
+    </div>`).join('');
+  $('#memoryBody').innerHTML = `
+    <div class="tabs"><span class="muted small">Auto-capture ${d.capture.enabled ? 'is <b>on</b>' : 'is <b>off</b>'}: ${d.facts} shared facts. Last capture ${ago(d.capture.last)}.${d.capture.errors ? ` ${d.capture.errors} capture errors (see the terminal).` : ''}</span></div>
+    ${steps.join('')}
+    <div class="add-grid">
+      <button class="add-card" data-open-brain="facts.md"><span class="row-icon">📒</span><span><b>Shared facts</b><span class="muted">Everything durable, from every role</span></span></button>
+      <button class="add-card" data-open-brain="private.md"><span class="row-icon">🔒</span><span><b>Private list</b><span class="muted">What is never shared</span></span></button>
+      <button class="add-card" data-open-brain="decisions.md"><span class="row-icon">🧭</span><span><b>Decisions</b><span class="muted">Cross-role decision log</span></span></button>
+      <button class="add-card" data-open-brain="changelog.md"><span class="row-icon">🗒️</span><span><b>Changelog file</b><span class="muted">The same list as plain text</span></span></button>
+    </div>
+    <h2>Recent changes</h2>
+    <p class="intro">Every write to the shared brain, newest first. Undo puts the file back exactly as it was before that change (later changes to the same file are undone with it).</p>
+    <div class="list">${changes || '<div class="empty-state">No changes yet.</div>'}</div>`;
+}
+$('#memoryBody').addEventListener('click', async e => {
+  const t = e.target.closest('button');
+  if (!t) return;
+  if (t.dataset.openBrain) return openBrain(t.dataset.openBrain);
+  if (t.matches('[data-backfill]')) {
+    t.disabled = true;
+    try { await api('/api/memory/backfill', { method: 'POST' }); } catch (err) { toast(err.message, true); }
+    return reloadMemory();
+  }
+  if (t.matches('[data-apply-uploads]')) {
+    const boxes = [...document.querySelectorAll('[data-share-file]')];
+    const share = boxes.filter(b => b.checked).map(b => b.dataset.shareFile);
+    const keepPrivate = boxes.filter(b => !b.checked).map(b => b.dataset.shareFile);
+    await api('/api/memory/uploads', { method: 'POST', body: JSON.stringify({ share, keepPrivate }) });
+    toast(`Shared ${share.length} file${share.length === 1 ? '' : 's'}`);
+    return reloadMemory();
+  }
+  if (t.dataset.undo) {
+    try { await api(`/api/memory/undo/${t.dataset.undo}`, { method: 'POST' }); toast('Undone'); }
+    catch (err) { toast(err.message, true); }
+    return reloadMemory();
+  }
+});
+$('#memoryBtn').addEventListener('click', openMemory);
+$('#backBtn3').addEventListener('click', () => selectRole(state.current));
 
 // -------------------------------------------------------------- toasts
 function toast(text, bad = false) {
@@ -944,8 +1159,10 @@ $('#backBtn2').addEventListener('click', () => selectRole(state.current));
   await loadConfig();
   await refreshRoles();
   loadPendingApprovals().catch(() => {});
+  api('/api/memory').then(d => { mem.data = d; updateMemoryBadge(d); }).catch(() => {});
   const saved = localStorage.getItem('crew.role');
   selectRole(state.byId[saved] ? saved : 'chief-of-staff');
+  setInterval(() => { if (!document.hidden) renderRoles(); }, 60000); // keep "5m ago" fresh
 })().catch(e => {
   document.body.innerHTML = `<p class="fatal">Could not start: ${esc(e.message)}</p>`;
 });

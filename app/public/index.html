@@ -17,6 +17,7 @@
     <nav id="roles" aria-label="Specialists"></nav>
     <div class="side-foot">
       <button id="brainBtn" class="ghost">🧠 Company brain</button>
+      <button id="memoryBtn" class="ghost">🧩 Shared memory <span id="memoryBadge" class="badge" hidden></span></button>
       <button id="integrationsBtn" class="ghost">🔌 Integrations &amp; access</button>
       <div id="providerInfo" class="muted small"></div>
     </div>
@@ -36,7 +37,9 @@
           </div>
         </div>
         <button id="filesBtn" class="ghost" title="Files shared with or saved by this specialist" aria-label="Files">📁<span class="hide-mobile">Files</span></button>
-        <button id="newChatBtn" class="ghost" title="Archive this conversation and start fresh" aria-label="New chat">＋<span class="hide-mobile">New chat</span></button>
+        <button id="renameChatBtn" class="ghost icon-only" title="Rename this chat" aria-label="Rename this chat" hidden>✎</button>
+        <button id="archiveChatBtn" class="ghost icon-only" title="Archive this chat" aria-label="Archive this chat" hidden>🗄</button>
+        <button id="newChatBtn" class="ghost" title="Start a new chat with this specialist" aria-label="New chat">＋<span class="hide-mobile">New chat</span></button>
       </header>
 
       <div id="messages" aria-live="polite"></div>
@@ -87,6 +90,20 @@
           <textarea id="brainEditor" spellcheck="false"></textarea>
         </div>
       </div>
+    </section>
+    <section id="memoryView" hidden>
+      <header class="chat-head">
+        <button id="menuBtn4" class="ghost icon-btn" aria-label="Show specialists">☰</button>
+        <div class="who">
+          <span class="head-avatar">🧩</span>
+          <div>
+            <h1>Shared memory</h1>
+            <p class="muted small">What the team knows, what changed, and undo for any change.</p>
+          </div>
+        </div>
+        <button id="backBtn3" class="ghost">Back to chat</button>
+      </header>
+      <div id="memoryBody" class="settings"></div>
     </section>
     <section id="integrationsView" hidden>
       <header class="chat-head">

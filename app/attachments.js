@@ -101,12 +101,32 @@ function indexPath(roleId) { return `files/${roleId}/index.json`; }
 function loadIndex(brain, roleId) {
   try { return JSON.parse(brain.read(indexPath(roleId), '{}')); } catch { return {}; }
 }
-function noteUploads(brain, roleId, files, messageText) {
-  if (!files.length) return;
+// Uploads are shared with every role unless the founder ticks "private" or the
+// file name / message matches a private.md topic. Entries written before
+// shared memory existed have no `shared` field: they stay role-only until the
+// founder reviews them (🧩 Shared memory → share existing uploads).
+function noteUploads(brain, roleId, files, messageText, { privatePaths = [], memory = null } = {}) {
+  if (!files.length) return [];
   const idx = loadIndex(brain, roleId);
   const context = String(messageText || '').replace(/\s+/g, ' ').trim().slice(0, 160);
-  for (const f of files) idx[f.path] = { name: f.name, context, at: new Date().toISOString() };
+  const out = [];
+  for (const f of files) {
+    const why = privatePaths.includes(f.path) ? 'marked private'
+      : memory ? memory.check(`${f.name} ${context}`) : null;
+    idx[f.path] = { name: f.name, context: why && why !== 'marked private' ? '' : context, at: new Date().toISOString(), shared: !why, ...(why ? { privateReason: why } : {}) };
+    out.push({ ...f, shared: !why, privateReason: why || undefined });
+  }
   brain.write(indexPath(roleId), JSON.stringify(idx, null, 2));
+  return out;
+}
+
+function setShared(brain, rel, shared) {
+  const m = rel.match(/^files\/([a-z-]+)\//);
+  if (!m) throw new Error('invalid path');
+  const idx = loadIndex(brain, m[1]);
+  idx[rel] = { ...(idx[rel] || { name: describe(brain, rel).name, context: '', at: new Date().toISOString() }), shared: Boolean(shared) };
+  delete idx[rel].privateReason;
+  brain.write(indexPath(m[1]), JSON.stringify(idx, null, 2));
 }
 
 // All files in a role's folder, newest first (uploads and agent-made files).
@@ -125,12 +145,44 @@ function listFiles(brain, roleId, limit = 200) {
       const st = fs.statSync(full);
       const meta = idx[rel] || {};
       const name = meta.name || describe(brain, rel).name;
+      const upload = rel.includes('/uploads/');
+      // Files a role saved itself are shared; uploads follow the index.
+      const shared = upload ? meta.shared === true : true;
+      const status = upload ? (meta.shared === true ? 'shared' : meta.shared === false ? 'private' : 'pending') : 'shared';
       out.push({ name, path: rel, size: st.size, type: typeOf(name), modified: st.mtime.toISOString(),
-        source: rel.includes('/uploads/') ? 'upload' : 'saved', context: meta.context || '' });
+        source: upload ? 'upload' : 'saved', context: meta.context || '', shared, status, role: roleId });
     }
   };
   walk(root);
   return out.sort((a, b) => b.modified.localeCompare(a.modified)).slice(0, limit);
+}
+
+// Every role's shared files (for search, the prompt and files/INDEX.md).
+function sharedFiles(brain, roleIds) {
+  return roleIds.flatMap(r => listFiles(brain, r, 1000)).filter(f => f.shared)
+    .sort((a, b) => b.modified.localeCompare(a.modified));
+}
+
+function rebuildSharedIndex(brain, roleIds) {
+  const files = sharedFiles(brain, roleIds);
+  const body = files.map(f => `- ${f.modified.slice(0, 10)} [${f.role}] ${f.name}${f.context ? `: "${f.context}"` : ''} (${f.path})`).join('\n');
+  brain.write('files/INDEX.md', `# Shared files\n\n> Every file shared with the whole team, newest first. Open any of them with the Read tool (path relative to the brain folder).\n\n${body || '_(no shared files yet)_'}\n`);
+  return files.length;
+}
+
+// May \`roleId\` read the brain file at absolute path \`abs\`? Used by the gate.
+function brainReadPolicy(brain, roleId, abs) {
+  const rel = path.relative(brain.root, abs).split(path.sep).join('/');
+  if (rel.startsWith('..')) return null; // not in the brain
+  if (rel.startsWith('.history/') || rel === '.history') return 'change history is not readable by agents';
+  const conv = rel.match(/^conversations\/(?:archive\/)?([a-z-]+)/);
+  if (conv && conv[1] !== roleId) return "other roles' raw chats are private; use search_brain (it covers summaries and facts)";
+  const up = rel.match(/^files\/([a-z-]+)\/uploads\//);
+  if (up && up[1] !== roleId) {
+    const meta = loadIndex(brain, up[1])[rel];
+    if (!meta || meta.shared !== true) return 'that upload is private to another role';
+  }
+  return null;
 }
 
 // Short index for the system prompt: what's in your folder and why.
@@ -142,4 +194,4 @@ function filesSection(brain, roleId, limit = 15) {
 }
 
 module.exports = {
-  noteUploads, listFiles, filesSection, MAX_BYTES, MAX_FILES, saveUpload, resolveAttachments, promptNote, inlineNote, serveHeaders, typeOf, safeName, describe };
+  noteUploads, setShared, listFiles, filesSection, sharedFiles, rebuildSharedIndex, brainReadPolicy, loadIndex, MAX_BYTES, MAX_FILES, saveUpload, resolveAttachments, promptNote, inlineNote, serveHeaders, typeOf, safeName, describe };

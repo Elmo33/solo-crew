@@ -77,7 +77,7 @@ function short(s, n = 140) { s = String(s ?? ''); return s.length > n ? s.slice(
 function decide(tool, input = {}, ctx) {
   // solo-crew's own tools validate their inputs themselves.
   if (tool.startsWith('mcp__crew__')) {
-    if (ctx.consult && tool !== 'mcp__crew__read_brain_file') return { decision: 'deny', reason: 'consulted colleagues are read-only' };
+    if (ctx.consult && !['mcp__crew__read_brain_file', 'mcp__crew__search_brain'].includes(tool)) return { decision: 'deny', reason: 'consulted colleagues are read-only' };
     return { decision: 'allow' };
   }
   if (tool.startsWith('mcp__vercel_builtin__')) {
@@ -94,9 +94,9 @@ function decide(tool, input = {}, ctx) {
     const writing = WRITE_FILE_TOOLS.has(tool);
     if (inside(p, ctx.workspace)) return { decision: 'allow' };
     if (inside(p, ctx.brainRoot)) {
-      return writing
-        ? { decision: 'deny', reason: 'change the company brain with the crew tools (save_my_notes, log_decision, …), not by editing files' }
-        : { decision: 'allow' };
+      if (writing) return { decision: 'deny', reason: 'change the company brain with the crew tools (add_note, add_fact, log_decision, …), not by editing files' };
+      const why = ctx.brainReadPolicy ? ctx.brainReadPolicy(p) : null;
+      return why ? { decision: 'deny', reason: why } : { decision: 'allow' };
     }
     const folder = ctx.folders.find(f => inside(p, f.path));
     if (!folder) return { decision: 'deny', reason: `"${short(p, 80)}" is outside the folders linked to this role` };

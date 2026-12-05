@@ -92,7 +92,7 @@ test('consult flow: agent asks a colleague and gets the answer back', async () =
   assert.strictEqual(events[2].to, 'legal');
   assert.strictEqual(events[2].answer, 'Yes, with clear rules.');
   // the consulted agent only gets read access (no nested consults)
-  assert.deepStrictEqual(p.seen[1].tools, ['read_brain_file']);
+  assert.deepStrictEqual(p.seen[1].tools, ['read_brain_file', 'search_brain']);
   assert.match(p.seen[1].system, /BEING CONSULTED/);
   // result fed back to marketing
   assert.match(p.seen[0].results[0].content, /Legal says:\n\nYes, with clear rules\./);
@@ -101,7 +101,8 @@ test('consult flow: agent asks a colleague and gets the answer back', async () =
   assert.strictEqual(convo.messages.length, 2);
   assert.strictEqual(convo.messages[1].events.length, 2);
   // and the colleague remembers being consulted
-  const legal = b.loadConversation('legal');
+  const legal = b.loadConversation('legal', 'consults');
+  assert.strictEqual(b.loadConversation('legal').messages.length, 0); // founder's own chat stays clean
   assert.strictEqual(legal.messages.length, 2);
   assert.strictEqual(legal.messages[0].via, 'marketing');
   assert.strictEqual(legal.messages[1].text, 'Yes, with clear rules.');

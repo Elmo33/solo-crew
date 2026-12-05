@@ -108,7 +108,7 @@ test('agent engine: gate, approvals, consults, memory and session resume', { tim
     const convo = brain.loadConversation('engineer');
     assert.ok(convo.sessionId);
     assert.strictEqual(convo.messages.length, 2);
-    assert.strictEqual(brain.loadConversation('legal').messages[0].via, 'engineer');
+    assert.strictEqual(brain.loadConversation('legal', 'consults').messages[0].via, 'engineer');
 
     // second turn resumes the same session (history is sent to the model)
     // and picks up changes made in between (fresh instructions every message)

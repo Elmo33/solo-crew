@@ -108,3 +108,31 @@ test('files are indexed per specialist with the message they came with', async (
   assert.ok(!brain.list().some(p => p.startsWith('files/')), 'brain editor stays markdown-only');
   assert.strictEqual((await fetch(`${base}/api/files/astronaut`, { headers: H() })).status, 404);
 });
+
+test('several chats per specialist: create, chat, rename, list, archive', async () => {
+  const create = async title => (await fetch(`${base}/api/threads/content`, { method: 'POST', headers: H({ 'content-type': 'application/json' }), body: JSON.stringify({ title }) })).json();
+  const a = await create('');
+  const b = await create('Launch posts');
+  let r = await chat('content', { text: 'Write a tweet about the Deel change', thread: a.id });
+  assert.strictEqual(r.status, 200);
+  r = await chat('content', { text: 'Instagram caption for launch day', thread: b.id });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(brain.loadConversation('content', a.id).messages.length, 2);
+  assert.strictEqual(brain.loadConversation('content', b.id).messages.length, 2);
+  assert.strictEqual(brain.loadConversation('content').messages.length, 0); // main untouched
+  let list = await (await fetch(`${base}/api/threads/content`, { headers: H() })).json();
+  assert.strictEqual(list[0].id, b.id); // newest first
+  assert.strictEqual(list.find(t => t.id === a.id).title, 'Write a tweet about the Deel change'); // auto title
+  assert.strictEqual(list.find(t => t.id === b.id).title, 'Launch posts');
+  await fetch(`${base}/api/threads/content/${a.id}`, { method: 'PATCH', headers: H({ 'content-type': 'application/json' }), body: JSON.stringify({ title: 'Deel tweet' }) });
+  list = await (await fetch(`${base}/api/threads/content`, { headers: H() })).json();
+  assert.strictEqual(list.find(t => t.id === a.id).title, 'Deel tweet');
+  await fetch(`${base}/api/threads/content/${a.id}`, { method: 'DELETE', headers: H() });
+  list = await (await fetch(`${base}/api/threads/content`, { headers: H() })).json();
+  assert.ok(!list.some(t => t.id === a.id));
+  assert.ok(fs.readdirSync(brain.resolve('conversations/archive')).some(f => f.startsWith(`content-${a.id}-`)), 'archived, not deleted');
+  r = await chat('content', { text: 'hello', thread: a.id });
+  assert.strictEqual(r.status, 404);
+  r = await chat('content', { text: 'hello', thread: '../legal' });
+  assert.strictEqual(r.status, 400);
+});

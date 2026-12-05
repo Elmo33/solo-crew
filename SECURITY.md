@@ -36,6 +36,13 @@ Paths are resolved through symlinks, so a link inside your project can't point a
 
 Commands that look like they read secrets (`cat .env`, `printenv`, `$API_TOKEN`) or talk to local services are shown with a red warning.
 
+## Shared memory and the private list
+
+- Roles share durable knowledge through `facts.md`, `decisions.md`, `company.md`, each other's notes and shared files. **Raw chat logs are not shared:** a role can read only its own chats, and `search_brain` never searches chat logs, only summaries and facts.
+- `private.md` lists topics that must never reach shared memory. Every write to the brain (facts, notes, decisions, the company brief, inbox tasks, conversation summaries) is checked against its keywords. Auto-capture is also told to skip those topics. Patterns for API keys, tokens, private keys, database URLs with passwords, IBANs, card numbers and Spanish ID numbers are always blocked.
+- Uploads marked private (🔒), or whose name or message matches the private list, are readable only by the role they were sent to. Uploads from before shared memory stay private until you review them.
+- Every brain write is logged with its author in `changelog.md`. The previous version is kept in `.history/` (not readable by agents), so any change can be undone.
+
 ## Where secrets live
 
 - **Integration keys:** `~/.config/solo-crew/config.json` (on Windows, `%APPDATA%\solo-crew`). The folder is `0700` and the file is `0600`. It is never inside the company brain, so syncing or sharing the brain doesn't leak keys. The API only ever returns the last 4 characters.
