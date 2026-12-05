@@ -90,6 +90,7 @@ let provider, crew;
 if (ENGINE === 'agent') {
   const { AgentCrew } = require('./engine-agent');
   crew = new AgentCrew({ roles, brain, config, approvals, memory, usage, model: process.env.CREW_MODEL || undefined });
+  crew.team = team;
   provider = {
     name: 'claude-agent', model: process.env.CREW_MODEL || 'Claude Code default', configured: true,
     auth: process.env.ANTHROPIC_API_KEY ? 'API key' : 'your Claude login (run `claude` → /login once)',
@@ -97,6 +98,7 @@ if (ENGINE === 'agent') {
 } else {
   provider = createProvider({ ...process.env, CREW_PROVIDER: providerKind });
   crew = new Crew({ roles, brain, provider, memory });
+  crew.team = team;
 }
 crew.notify = notify;
 const capture = new Capture({
@@ -407,6 +409,13 @@ const server = http.createServer(async (req, res) => {
         team.apply(roles);
         return send(res, 200, { roles: team.list() });
       }
+    }
+    if (p === '/api/team/add' && req.method === 'POST') { // add one specialist (from a chat suggestion)
+      const { id } = await readBody(req);
+      if (!team.all()[id]) return send(res, 404, { error: 'No such specialist' });
+      team.setEnabled([...team.enabledIds(), id]);
+      team.apply(roles);
+      return send(res, 200, { roles: team.list() });
     }
     if (p === '/api/team/custom' && req.method === 'POST') {
       const id = team.saveCustom(await readBody(req));

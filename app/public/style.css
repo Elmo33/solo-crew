@@ -195,6 +195,9 @@ section { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .activity li.blocked { color: var(--danger); }
 .activity code { font-size: 12px; }
 .consult { box-shadow: inset 3px 0 0 var(--g, var(--muted)); }
+.route-card { border: 1px solid var(--line); background: var(--panel); border-radius: var(--radius); margin-bottom: 8px; padding: 9px 12px; font-size: 14px; box-shadow: inset 3px 0 0 var(--focus); }
+.route-card .inline-form { margin-top: 6px; }
+.route-card button:disabled { opacity: .6; cursor: progress; }
 .consult .role-icon { font-size: 16px; width: 20px; }
 .consult-body { padding: 0 14px 6px; font-size: 14px; border-top: 1px solid var(--line); }
 .consult .label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-top: 10px; }

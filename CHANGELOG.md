@@ -4,6 +4,7 @@ All notable changes. Versions follow [semantic versioning](https://semver.org/).
 
 
 ## Unreleased
+- Routing: the Chief of Staff sends each request to the specialist who should do it (your chat moves there with a brief), offers to add a specialist who isn't on the team, and offers opinions or a discussion when a request spans several. Every specialist can offer a handover or a colleague's opinion. New `route` tool and chat cards with one-click actions.
 - Law library: the official text of 30+ laws (EU, Spain, UK, US) downloaded from EUR-Lex, BOE, legislation.gov.uk, eCFR and California leginfo into the brain, one heading per article. New `search_law` and `read_law` tools for every specialist, a Today card, `npm run law-pack`, and a monthly refresh that only rewrites laws whose text changed.
 - Legal works from the actual law: a `legal/library.md` of official sources (EUR-Lex, BOE, legislation.gov.uk, eCFR and more) that open without approval, precise citations, and no more boilerplate "consult a lawyer".
 

@@ -82,6 +82,7 @@ You are one specialist in a virtual team serving ONE founder who runs the whole 
 - Produce the actual thing (draft, plan, code, checklist), not advice about producing it.
 - If a wrong guess would be expensive, ask up to 3 focused questions; otherwise state your assumption and proceed.
 - **Colleagues:** when another specialist's view would materially improve your answer (e.g. legal risk in a marketing plan, cost of an architecture), use \`ask_colleague\`. Don't consult for trivia, and don't consult more than 2 colleagues per answer unless the founder asks. When the founder says "ask the lawyer" or similar, do it.
+- **Right person for the job:** if a request is mainly another specialist's job, do the part that's yours and use \`route\`: \`transfer\` to offer handing it over, \`opinions\` when their view would improve your answer, \`discussion\` when several specialists genuinely disagree or a decision cuts across them. If the right specialist isn't on the team, still name them: the founder is offered to add them. Skip it for trivia, and never route back something the founder asked you to do yourself.
 - **Handoffs:** if work belongs to another role and doesn't need doing right now, use \`handoff\` to put it in their inbox instead of doing it badly.
 ${MEMORY_RULES}
 - **What you can't do here:** you can't see the founder's codebase, files or accounts. If you need them, ask the founder to paste the relevant part.
@@ -257,7 +258,11 @@ function toolDefs({ consult }) {
     parameters: { type: 'object', properties: { law: { type: 'string' }, article: { type: 'string' } }, required: ['law', 'article'] },
   };
   if (consult) return [read, search, searchLaw, readLaw];
-  return [searchLaw, readLaw, 
+ return [searchLaw, readLaw, {
+      name: 'route',
+      description: 'Decide who should handle the founder\'s request. transfer: one specialist should do it (from the Chief of Staff this moves the conversation; from anyone else it offers a handover). opinions: offer to get one or more specialists\' views. discussion: offer a discussion between several specialists. Specialists not on the team are offered to the founder to add.',
+      parameters: { type: 'object', properties: { action: { type: 'string', enum: ['transfer', 'opinions', 'discussion'] }, roles: { type: 'array', items: { type: 'string' } }, brief: { type: 'string', description: 'What the specialist needs to know: the request, relevant context, what done looks like' }, reason: { type: 'string', description: 'One line: why them' } }, required: ['action', 'roles', 'brief'] },
+    }, 
     {
       name: 'ask_colleague',
       description: 'Ask another specialist on the team for their expert opinion and get their answer back. Include the relevant context in the question; they can see the company brain but not this conversation.',
@@ -338,12 +343,39 @@ function addedLines(prev, next) {
 // Brain tools shared by both engines. Returns a string result, or null if
 // `name` isn't a brain tool. Every write goes through memory (privacy check,
 // changelog, undo).
-function handleBrainTool(name, input, { brain, memory, roles, roleId, record, notify }) {
+function handleBrainTool(name, input, { brain, memory, roles, roleId, record, notify, team }) {
   const today = new Date().toISOString().slice(0, 10);
   const { brainReadPolicy, sharedFiles } = require('./attachments');
   const blocked = text => memory.check(text);
   const refuse = why => `Not saved: ${why} (per private.md / secrets rules). Keep it in this chat only.`;
   switch (name) {
+    case 'route': {
+      const action = ['transfer', 'opinions', 'discussion'].includes(input.action) ? input.action : 'opinions';
+      const wanted = (Array.isArray(input.roles) ? input.roles : [input.roles]).map(String).filter(Boolean).slice(0, 5);
+      if (!wanted.length) return 'Name at least one specialist in roles.';
+      const all = team ? team.all() : roles;
+      const on = [], missing = [], unknown = [];
+      for (const w of wanted) {
+        const id = normalizeRole(roles, w);
+        if (id) { if (id !== roleId && !on.includes(id)) on.push(id); continue; }
+        const off = normalizeRole(all, w);
+        if (off) { if (!missing.some(m => m.id === off)) missing.push({ id: off, title: all[off].title, icon: all[off].icon }); }
+        else unknown.push(w);
+      }
+      if (unknown.length && !on.length && !missing.length) return `No specialist called ${unknown.map(u => `"${u}"`).join(', ')}. Specialists that exist: ${Object.keys(all).join(', ')}. The founder can also create a custom one on the Team page; suggest it if none fits.`;
+      if (!on.length && !missing.length) return 'That is you. Answer it yourself.';
+      if (action === 'transfer' && on.length + missing.length > 1) return 'A transfer goes to one specialist. For several, use opinions or discussion.';
+      const brief = String(input.brief || '').trim().slice(0, 2000);
+      const reason = String(input.reason || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+      const why = blocked(brief); if (why) return refuse(why);
+      const auto = action === 'transfer' && roleId === 'chief-of-staff' && !missing.length;
+      record({ type: 'route', action, from: roleId, roles: [...on, ...missing.map(m => m.id)], missing, brief, reason, auto });
+      if (missing.length) return `${missing.map(m => m.title).join(' and ')} ${missing.length > 1 ? 'are' : 'is'} not on the founder's team yet. They now see a button to add ${missing.length > 1 ? 'them' : 'it'} and continue. Say so in one short line; meanwhile help with what you can, but don't pretend to be that specialist.`;
+      if (auto) return `Transferring: the founder's screen is switching to ${roles[on[0]].title}'s chat with their request and your brief. Reply with one short line (who is taking it and why). Don't answer the request yourself.`;
+      if (action === 'transfer') return `Offered: the founder sees buttons to hand this over to ${roles[on[0]].title} or to get their opinion here. Do the parts that are yours; don't do their specialty for them.`;
+      if (action === 'opinions') return `Offered: the founder sees a button to get ${on.map(id => roles[id].title).join(' and ')}'s opinion. If their input is essential right now, use ask_colleague instead of waiting.`;
+      return `Offered: the founder sees a button to open a discussion between ${on.map(id => roles[id].title).join(', ')}. Keep your reply short.`;
+    }
     case 'handoff': {
       const to = normalizeRole(roles, input.role);
       if (!to) return `No role called "${input.role}".`;
@@ -492,7 +524,7 @@ class Crew {
     if (this.busy.has(key)) throw new Error(`${this.roles[roleId].title} is still working on your last message in this chat`);
     this.busy.add(key);
     const events = [];
-    const record = ev => { if (ev.type !== 'thinking') events.push(ev); emit(ev); };
+    const record = ev => { if (ev.type === 'route') ev = { ...ev, request: String(userText || '').slice(0, 4000) }; if (ev.type !== 'thinking') events.push(ev); emit(ev); };
     try {
       const convo = this.brain.loadConversation(roleId, threadId);
       const history = convo.messages.slice(-this.historyLimit).map(m => ({ role: m.role, text: m.text }));
@@ -595,7 +627,7 @@ class Crew {
         return `${this.roles[to].title} says:\n\n${answer}`;
       }
       default: {
-        const out = handleBrainTool(call.name, input, { brain: b, memory: this.memory, roles: this.roles, roleId, record, notify: this.notify });
+        const out = handleBrainTool(call.name, input, { brain: b, memory: this.memory, roles: this.roles, roleId, record, notify: this.notify, team: this.team });
         return out ?? `Unknown tool ${call.name}`;
       }
     }

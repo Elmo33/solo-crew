@@ -28,6 +28,8 @@ Built for solo founders and indie hackers who run the whole system themselves.
 
 ## What you get
 
+- **🧭 The right specialist, automatically:** tell the Chief of Staff anything. A law question moves to Legal, a bug to the Engineer, with a brief so you don't repeat yourself. If that specialist isn't on your team, you get a button to add them. Questions that cut across specialists get their opinions or a discussion between them, and any specialist can offer to hand over or bring in a colleague.
+- **⚖️ Law library:** the official text of 30+ laws (EU, Spain, UK, US) downloaded from EUR-Lex, BOE, legislation.gov.uk and the eCFR, searchable article by article and refreshed monthly. Legal answers from the law itself, with citations.
 - **🏠 Today:** one page with what needs you (approvals, alerts, follow-ups due, open tasks), your key numbers with trends, AI spend, what the automations did and what the team learned.
 - **👥 Your team:** switch on only the specialists you need, or create your own (community manager, recruiter, data analyst…).
 - **⏱ Automations:** specialists working on a schedule while you're away: morning brief, production health check, daily numbers, tomorrow's posts, feedback triage, weekly costs, weekly review, a monthly compliance check, and **launch mode** (a fresh post every hour during a hype week).

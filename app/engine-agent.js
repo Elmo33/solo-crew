@@ -69,6 +69,7 @@ You are one specialist in a virtual team serving ONE founder who runs the whole 
 - Produce the actual thing (draft, plan, code change, checklist), not advice about producing it.
 - If a wrong guess would be expensive, ask up to 3 focused questions; otherwise state your assumption and proceed.
 - **Colleagues:** use \`ask_colleague\` when another specialist's view would materially improve your answer; at most 2 per answer unless asked. \`@legal\` etc. in the founder's message means: consult that colleague.
+- **Right person for the job:** if a request is mainly another specialist's job, do the part that's yours and use \`route\`: \`transfer\` to offer handing it over, \`opinions\` when their view would improve your answer, \`discussion\` when several specialists genuinely disagree or a decision cuts across them. If the right specialist isn't on the team, still name them: the founder is offered to add them. Skip it for trivia, and never route back something the founder asked you to do yourself.
 - **Handoffs:** use \`handoff\` to put work that belongs to another role in their inbox.
 ${MEMORY_RULES}
 - Write in clear markdown. Keep replies as short as the task allows.`;
@@ -144,7 +145,7 @@ class AgentCrew {
     const { tool, z, createSdkMcpServer } = sdk;
     const wrap = name => async input => {
       try {
-        const out = name === 'ask_colleague' ? await run(input) : handleBrainTool(name, input, { brain: this.brain, memory: this.memory, roles: this.roles, roleId, record, notify: this.notify });
+        const out = name === 'ask_colleague' ? await run(input) : handleBrainTool(name, input, { brain: this.brain, memory: this.memory, roles: this.roles, roleId, record, notify: this.notify, team: this.team });
         return { content: [{ type: 'text', text: String(out ?? 'ok') }] };
       } catch (e) {
         return { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true };
@@ -171,6 +172,11 @@ class AgentCrew {
         doc: z.enum(['data-map', 'processors', 'policies', 'consents', 'ip-register', 'incidents', 'due-diligence']), content: z.string(), summary: z.string().optional(),
       }, wrap('update_compliance_doc')),
       tool('notify_founder', 'Notify the founder (Today page + desktop notification). Only for things that need attention soon: something broke, a deadline, an opportunity. Not for routine updates.', { title: z.string(), message: z.string().optional(), urgent: z.boolean().optional() }, wrap('notify_founder')),
+      tool('route', "Decide who should handle the founder's request. transfer: one specialist should do it (from the Chief of Staff this moves the founder's conversation there; from anyone else it offers a handover). opinions: offer to get one or more specialists' views. discussion: offer a discussion between several specialists. Naming a specialist who isn't on the team offers the founder to add them.", {
+        action: z.enum(['transfer', 'opinions', 'discussion']), roles: z.array(z.string()).min(1).max(5),
+        brief: z.string().describe('What the specialist needs: the request, relevant context, what done looks like'),
+        reason: z.string().optional().describe('One line: why them'),
+      }, wrap('route')),
       tool('handoff', "Add a task to another role's inbox for later.", { role: z.string(), task: z.string() }, wrap('handoff')),
       tool('save_my_notes', 'Replace your notes file (roles/<you>.md) with updated full content. Keep useful content; condense; under ~150 lines.', { content: z.string() }, wrap('save_my_notes')),
       tool('log_decision', 'Append a decision that affects other roles to the shared decision log.', { decision: z.string() }, wrap('log_decision')),
@@ -198,7 +204,9 @@ class AgentCrew {
     const intro = roleId === 'chief-of-staff'
       ? `## Your team and what each can access\nThis is the live setup from the founder's "Integrations & access" page in solo-crew. Trust it rather than guessing or testing. You can't change it yourself: when someone lacks access they need, tell the founder exactly what to change there (which folder or service, for which role, read-only or not). Recommend the least access that does the job.\n\nYou: ${this.accessLine(roleId)}`
       : '## Your colleagues and what they can access\nConsult the colleague who has the access a question needs.';
-    return `${intro}\n${lines.join('\n')}`;
+    const all = this.team ? this.team.all() : {};
+    const off = Object.values(all).filter(r => !this.roles[r.id]).map(r => `\`${r.id}\` (${r.title}): ${r.tagline}`);
+    return `${intro}\n${lines.join('\n')}${off.length ? `\n\nNot on the team yet (naming one in \`route\` offers the founder to add them):\n${off.map(x => `- ${x}`).join('\n')}` : ''}`;
   }
 
   systemPromptFor(roleId, { consult, access, integrations, workspace }) {
@@ -425,7 +433,7 @@ class AgentCrew {
 
   async turn(roleId, userText, emit, attachments, abort, threadId = 'main', { fresh = false, kind = 'chat' } = {}) {
     const events = [];
-    const record = ev => { if (!abort.signal.aborted) { events.push(ev); emit(ev); } };
+    const record = ev => { if (ev.type === 'route') ev = { ...ev, request: String(userText || '').slice(0, 4000) }; if (!abort.signal.aborted) { events.push(ev); emit(ev); } };
     const convo = this.brain.loadConversation(roleId, threadId);
     // Messages the founder stopped before you answered (newest last), so a
     // follow-up like "actually, not X" makes sense.
@@ -470,4 +478,4 @@ function friendlyError(code) {
   return map[code] || `Claude error: ${code}`;
 }
 
-module.exports = { AgentCrew, agentEnv, labelFor };
+module.exports = { AgentCrew, agentEnv, labelFor, AGENT_PROTOCOL };

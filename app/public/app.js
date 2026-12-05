@@ -230,6 +230,8 @@ function eventsHtml(events = [], final = false) {
     } else if (ev.type === 'handoff') {
       const to = state.byId[ev.to];
       parts.push(`<div class="chip">📥 Added to ${to ? to.icon + ' ' + esc(to.title) : esc(ev.to)}'s inbox: ${esc(ev.task)}</div>`);
+    } else if (ev.type === 'route') {
+      parts.push(routeHtml(ev));
     } else if (ev.type === 'search') {
       parts.push(`<div class="chip">🔎 Searched the web: ${esc(ev.query)}</div>`);
     } else if (ev.type === 'memory') {
@@ -237,6 +239,66 @@ function eventsHtml(events = [], final = false) {
     }
   }
   return parts.join('');
+}
+
+// ---- routing: who should handle a request
+const routeReg = [];
+const roleName = id => { const r = state.byId[id]; return r ? `${r.icon} ${esc(r.title)}` : esc(id); };
+const namesOf = ids => ids.map(roleName).join(ids.length > 2 ? ', ' : ' and ');
+function routeHtml(ev) {
+  const i = routeReg.push(ev) - 1;
+  const btn = (kind, label, cls = 'ghost') => `<button class="${cls}" data-route="${i}|${kind}">${label}</button>`;
+  const why = ev.reason ? `<span class="muted small">${esc(ev.reason)}</span>` : '';
+  const on = ev.roles.filter(id => !(ev.missing || []).some(m => m.id === id));
+  if (ev.missing?.length) {
+    const names = ev.missing.map(m => `${m.icon} ${esc(m.title)}`).join(' and ');
+    const next = ev.action === 'transfer' ? 'and hand this over' : ev.action === 'discussion' ? 'and open the discussion' : 'and ask';
+    return `<div class="route-card" data-group="${esc(state.byId[ev.from]?.group || 'Other')}"><div>🧩 <b>${names} ${ev.missing.length > 1 ? "aren't" : "isn't"} on your team yet.</b> ${why}</div>
+      <div class="inline-form">${btn('add', `Add ${ev.missing.length > 1 ? 'them' : esc(ev.missing[0].title)} ${next}`, 'primary')}</div></div>`;
+  }
+  if (ev.action === 'transfer' && ev.auto) {
+    return `<div class="route-card"><div>➡️ Passed to <b>${roleName(on[0])}</b>. ${why}</div><div class="inline-form">${btn('open', `Open ${esc(state.byId[on[0]]?.title || on[0])}'s chat`)}</div></div>`;
+  }
+  if (ev.action === 'transfer') {
+    return `<div class="route-card"><div>🤝 <b>${roleName(on[0])}</b> is better placed for this. ${why}</div>
+      <div class="inline-form">${btn('transfer', `Hand over to ${esc(state.byId[on[0]]?.title || on[0])}`, 'primary')}${btn('opinions', 'Get their opinion here')}</div></div>`;
+  }
+  if (ev.action === 'discussion') {
+    return `<div class="route-card"><div>🗣 A discussion between ${namesOf(on)} would help. ${why}</div><div class="inline-form">${btn('discussion', 'Open the discussion', 'primary')}</div></div>`;
+  }
+  return `<div class="route-card"><div>💬 ${namesOf(on)} could weigh in. ${why}</div><div class="inline-form">${btn('opinions', `Get ${on.length > 1 ? 'their opinions' : 'their opinion'}`, 'primary')}</div></div>`;
+}
+async function runRoute(ev, kind) {
+  const on = ev.roles.filter(id => state.byId[id]);
+  const from = state.byId[ev.from];
+  if (kind === 'add') {
+    try {
+      for (const m of ev.missing) await api('/api/team/add', { method: 'POST', body: JSON.stringify({ id: m.id }) });
+      await refreshRoles();
+      toast(`Added ${ev.missing.map(m => m.title).join(' and ')} to your team`);
+    } catch (e) { return toast(e.message, true); }
+    return runRoute({ ...ev, missing: [], roles: ev.roles }, ev.action);
+  }
+  if (kind === 'open') {
+    const list = await loadThreads(on[0]);
+    return openChat(on[0], list.find(t => t.messages && t.id !== 'consults')?.id ?? null);
+  }
+  if (kind === 'transfer') {
+    const to = on[0];
+    if (!to) return;
+    const text = `${(ev.request || '').trim() || ev.brief}${ev.brief && ev.request ? `\n\n---\n_From ${from?.title || ev.from}:_ ${ev.brief}` : ''}`;
+    await openChat(to, null);
+    return send(text);
+  }
+  const mentions = on.map(id => `@${id}`).join(' ');
+  if (state.current !== ev.from) await selectRole(ev.from);
+  if (kind === 'opinions') return send(`Please get ${mentions}'s opinion on this${ev.brief ? `: ${ev.brief}` : ''}. Then give me your recommendation.`);
+  if (kind === 'discussion') {
+    const t = await api(`/api/threads/${ev.from}`, { method: 'POST', body: JSON.stringify({ title: `Discussion: ${(ev.brief || ev.request || '').replace(/\s+/g, ' ').slice(0, 40)}` }) });
+    await loadThreads(ev.from);
+    await openChat(ev.from, t.id);
+    return send(`Run a discussion between ${mentions} on:\n\n${ev.brief || ev.request}\n\nAsk each for their view with ask_colleague, sharing the earlier answers with the next one. If they disagree, do one more round. Then summarise where they agree, where they don't, and your recommendation.`);
+  }
 }
 
 function consultHtml(ev, pending, unanswered = false) {
@@ -394,6 +456,13 @@ async function send(text) {
   }
   refreshRoles();
   loadConfig();
+  // The Chief of Staff passed this on: move the founder to that specialist,
+  // unless they've already gone somewhere else.
+  const auto = !finalMsg.error && (finalMsg.events || []).find(ev => ev.type === 'route' && ev.auto && !ev.missing?.length);
+  if (auto && curKey() === key) {
+    await new Promise(r => setTimeout(r, 900));
+    if (curKey() === key) runRoute(auto, 'transfer');
+  }
 }
 
 $('#composer').addEventListener('submit', e => {
@@ -664,6 +733,13 @@ function hydrateThumbs(root) {
   });
 }
 $('#messages').addEventListener('click', e => {
+  const rb = e.target.closest('[data-route]');
+  if (rb) {
+    const [i, kind] = rb.dataset.route.split('|');
+    const ev = routeReg[Number(i)];
+    if (ev) { rb.disabled = true; runRoute(ev, kind).finally(() => { rb.disabled = false; }); }
+    return;
+  }
   const imgBtn = e.target.closest('[data-open-path]');
   if (imgBtn) return openFile(imgBtn.dataset.openPath, imgBtn.dataset.type, imgBtn.dataset.name);
   const chip = e.target.closest('.file-chip');
