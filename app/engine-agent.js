@@ -94,8 +94,8 @@ function labelFor(tool, input, cwd) {
 }
 
 class AgentCrew {
-  constructor({ roles, brain, config, approvals, memory, model, maxTurns = 40 }) {
-    Object.assign(this, { roles, brain, config, approvals, model, maxTurns, memory: memory || new Memory(brain) });
+  constructor({ roles, brain, config, approvals, memory, usage, model, maxTurns = 40 }) {
+    Object.assign(this, { roles, brain, config, approvals, model, maxTurns, usage: usage || null, memory: memory || new Memory(brain) });
     this.busy = new Set();
     this.controllers = new Map(); // roleId -> AbortController of the running message
     this.winding = new Map();     // roleId -> promise of the latest run (incl. stopped ones)
@@ -142,7 +142,7 @@ class AgentCrew {
     const { tool, z, createSdkMcpServer } = sdk;
     const wrap = name => async input => {
       try {
-        const out = name === 'ask_colleague' ? await run(input) : handleBrainTool(name, input, { brain: this.brain, memory: this.memory, roles: this.roles, roleId, record });
+        const out = name === 'ask_colleague' ? await run(input) : handleBrainTool(name, input, { brain: this.brain, memory: this.memory, roles: this.roles, roleId, record, notify: this.notify });
         return { content: [{ type: 'text', text: String(out ?? 'ok') }] };
       } catch (e) {
         return { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true };
@@ -156,6 +156,14 @@ class AgentCrew {
       tool('add_fact', 'Add a durable fact, decision or open question to the shared facts log that every role sees. Use it as soon as you learn something durable. One item per call, self-contained.', { kind: z.enum(['fact', 'decision', 'question']), text: z.string() }, wrap('add_fact')),
       tool('add_note', 'Add a line to your own notes file (roles/<you>.md) under a section (default "Notes").', { text: z.string(), section: z.string().optional() }, wrap('add_note')),
       search,
+      tool('record_metric', 'Record a number the company tracks (signups, users per hour, donations, hosting cost, matches…). Keeps history for trends on the dashboard. Use a stable, human name.', { name: z.string(), value: z.number(), unit: z.string().optional(), note: z.string().optional() }, wrap('record_metric')),
+      tool('update_pipeline', 'Create or update a contact/deal (partner, press, sponsor, investor, customer, contributor, vendor): stage, next step, follow-up date (YYYY-MM-DD), notes. Matched by name.', {
+        name: z.string(), org: z.string().optional(),
+        kind: z.enum(['partner', 'press', 'sponsor', 'investor', 'customer', 'contributor', 'vendor', 'other']).optional(),
+        stage: z.enum(['lead', 'contacted', 'talking', 'negotiating', 'won', 'lost', 'paused']).optional(),
+        next_step: z.string().optional(), follow_up: z.string().optional(), notes: z.string().optional(),
+      }, wrap('update_pipeline')),
+      tool('notify_founder', 'Notify the founder (Today page + desktop notification). Only for things that need attention soon: something broke, a deadline, an opportunity. Not for routine updates.', { title: z.string(), message: z.string().optional(), urgent: z.boolean().optional() }, wrap('notify_founder')),
       tool('handoff', "Add a task to another role's inbox for later.", { role: z.string(), task: z.string() }, wrap('handoff')),
       tool('save_my_notes', 'Replace your notes file (roles/<you>.md) with updated full content. Keep useful content; condense; under ~150 lines.', { content: z.string() }, wrap('save_my_notes')),
       tool('log_decision', 'Append a decision that affects other roles to the shared decision log.', { decision: z.string() }, wrap('log_decision')),
@@ -208,7 +216,7 @@ class AgentCrew {
   }
 
   // One agent run. Returns { text, sessionId }.
-  async run({ roleId, prompt, resume, consult, record, emit, abort }) {
+  async run({ roleId, prompt, resume, consult, record, emit, abort, unattended = false }) {
     const sdk = await loadSdk();
     const access = this.config.roleAccess(roleId);
     const integrations = this.integrationsFor(roleId);
@@ -247,7 +255,8 @@ class AgentCrew {
         record({ type: 'blocked', role: roleId, label: label || t, reason });
         return deny(`Blocked by solo-crew: ${reason}`);
       }
-      const answer = await this.approvals.request({ role: roleId, tool: t, request: d, emit, signal: abort.signal });
+      // Automations wait up to 12 h for the founder; live chats 10 min.
+      const answer = await this.approvals.request({ role: roleId, tool: t, request: d, emit, signal: abort.signal, unattended, ...(unattended ? { timeoutMs: 12 * 3600 * 1000 } : {}) });
       record({ type: 'approval', role: roleId, label: label || d.summary, summary: d.summary, decision: answer });
       if (answer === 'deny') return deny('The founder declined this action. Do not retry it; continue without it or suggest an alternative.');
       if (answer === 'always' && d.grantKey) {
@@ -269,11 +278,12 @@ class AgentCrew {
       const id = `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
       record({ type: 'consult_start', id, from: roleId, to, question });
       try {
-        const { text } = await this.run({
+        const { text, costTotal } = await this.run({
           roleId: to, prompt: `Question from your colleague ${this.roles[roleId].title}:\n\n${question}`,
           consult: { from: roleId }, emit, abort,
           record: ev => { if (ev.type === 'tool' || ev.type === 'blocked') record({ ...ev, via: to }); },
         });
+        this.usage?.record({ role: to, kind: 'consult', cost: costTotal });
         record({ type: 'consult_end', id, from: roleId, to, question, answer: text });
         this.appendToConversation(to, [
           { role: 'user', text: `**${this.roles[roleId].title} asked:** ${question}`, via: roleId },
@@ -310,12 +320,15 @@ class AgentCrew {
       env: agentEnv(),
       abortController: abort,
       maxTurns: consult ? 12 : this.maxTurns,
-      ...(this.model ? { model: this.model } : {}),
+      ...(this.modelFor(roleId) ? { model: this.modelFor(roleId) } : {}),
+      // Stop a run that would blow through today's budget.
+      ...(this.usage && Number.isFinite(this.usage.remainingToday()) ? { maxBudgetUsd: Math.max(0.01, this.usage.remainingToday()) } : {}),
       ...(resume ? { resume } : {}),
       ...(process.env.CREW_CLAUDE_PATH ? { pathToClaudeCodeExecutable: process.env.CREW_CLAUDE_PATH } : {}),
     };
 
     let sessionId = resume || null;
+    let costTotal = 0;
     let finalText = null;
     let lastText = '';
     let shownThinking = '';
@@ -339,13 +352,17 @@ class AgentCrew {
           emit({ type: 'thinking', role: roleId, text: lastText });
         }
       } else if (m.type === 'result') {
+        costTotal = Number(m.total_cost_usd) || 0;
         if (m.subtype === 'success') finalText = m.result;
         else if (m.subtype === 'error_max_turns') finalText = (lastText ? lastText + '\n\n' : '') + '_(stopped: step limit reached)_';
+        else if (m.subtype === 'error_max_budget_usd') finalText = (lastText ? lastText + '\n\n' : '') + "_(stopped: today's AI budget is used up)_";
         else throw new Error((m.errors && m.errors.join('; ')) || m.subtype);
       }
     }
-    return { text: (finalText ?? lastText) || '(no reply)', sessionId };
+    return { text: (finalText ?? lastText) || '(no reply)', sessionId, costTotal };
   }
+
+  modelFor(roleId) { return this.usage ? this.usage.modelFor(roleId, this.model) : this.model; }
 
   appendToConversation(roleId, messages, patch = {}, threadId = 'main') {
     const convo = this.brain.loadConversation(roleId, threadId);
@@ -356,8 +373,9 @@ class AgentCrew {
     this.brain.saveConversation(roleId, convo, threadId);
   }
 
-  async chat(roleId, userText, emit = () => {}, signal, attachments = [], threadId = 'main') {
+  async chat(roleId, userText, emit = () => {}, signal, attachments = [], threadId = 'main', opts = {}) {
     if (!this.roles[roleId]) throw new Error(`Unknown role: ${roleId}`);
+    this.usage?.assertBudget();
     const key = `${roleId}/${threadId}`;
     if (this.busy.has(key)) throw new Error(`${this.roles[roleId].title} is still working on your last message in this chat`);
     this.busy.add(key);
@@ -373,7 +391,7 @@ class AgentCrew {
       // Let a previously stopped run finish shutting down first (same session).
       const previous = this.winding.get(key);
       if (previous) await Promise.race([previous, new Promise(r => setTimeout(r, 5000)), stopped]);
-      const work = this.turn(roleId, userText, emit, attachments, abort, threadId);
+      const work = this.turn(roleId, userText, emit, attachments, abort, threadId, opts);
       this.winding.set(key, work.then(() => {}, () => {}));
       return await Promise.race([work, stopped]);
     } catch (e) {
@@ -398,7 +416,7 @@ class AgentCrew {
     return true;
   }
 
-  async turn(roleId, userText, emit, attachments, abort, threadId = 'main') {
+  async turn(roleId, userText, emit, attachments, abort, threadId = 'main', { fresh = false, kind = 'chat' } = {}) {
     const events = [];
     const record = ev => { if (!abort.signal.aborted) { events.push(ev); emit(ev); } };
     const convo = this.brain.loadConversation(roleId, threadId);
@@ -412,20 +430,24 @@ class AgentCrew {
     let result;
     try {
       const prompt = preface + (userText || '(see the attached files)') + promptNote(this.brain, attachments);
-      result = await this.run({ roleId, prompt, resume: convo.sessionId, record, emit, abort });
+      result = await this.run({ roleId, prompt, resume: fresh ? undefined : convo.sessionId, record, emit, abort, unattended: kind === 'automation' });
+      // A resumed session reports the cost of the whole chat so far.
+      result.cost = Math.max(0, result.costTotal - (fresh ? 0 : convo.costTotal || 0));
     } catch (e) {
       if (abort.signal.aborted || !convo.sessionId || !/session|resume|conversation/i.test(e.message)) throw e;
       // The saved session is gone (e.g. Claude Code data cleared): start a new
       // one with a short recap so the specialist keeps the thread.
       const recap = convo.messages.slice(-8).map(m => `${m.role === 'user' ? 'Founder' : 'You'}: ${m.text.slice(0, 600)}`).join('\n\n');
       result = await this.run({ roleId, prompt: `(Earlier in this chat:)\n${recap}\n\n(New message:)\n${userText}${promptNote(this.brain, attachments)}`, record, emit, abort });
+      result.cost = result.costTotal;
     }
     if (abort.signal.aborted) throw new Error('Stopped.');
     this.appendToConversation(roleId, [
       { role: 'user', text: userText, ...(attachments.length ? { attachments } : {}) },
-      { role: 'assistant', text: result.text, events },
-    ], { sessionId: result.sessionId }, threadId);
-    emit({ type: 'done', text: result.text, events });
+      { role: 'assistant', text: result.text, events, ...(result.cost ? { cost: Math.round(result.cost * 10000) / 10000 } : {}) },
+    ], fresh ? {} : { sessionId: result.sessionId, costTotal: result.costTotal }, threadId);
+    this.usage?.record({ role: roleId, thread: threadId, kind, cost: result.cost, model: this.modelFor(roleId) || null });
+    emit({ type: 'done', text: result.text, events, cost: result.cost || 0 });
     return result.text;
   }
 }

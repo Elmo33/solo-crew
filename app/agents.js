@@ -67,7 +67,8 @@ function normalizeRole(roles, name) {
 const MEMORY_RULES = `- **Shared memory: the founder wants maximum disclosure across roles.** Whenever you learn a durable fact, decision or constraint (about the founder, the company, projects, people, deadlines, preferences), write it to the shared brain immediately with \`add_fact\`; don't wait to be asked. Decisions that change how others work also go to \`log_decision\`; company-wide facts (product, pricing, channels, goals) to \`update_company_brief\`; things only your specialty needs to \`add_note\`. These writes are automatic (no approval) and the founder can review and undo them. Save what the founder said or approved, not your own unaccepted ideas.
 - **Before asking the founder anything, search the shared brain** with \`search_brain\`: facts, decisions, every role's notes, conversation summaries and shared files. Only ask if it's genuinely not there.
 - **Private list:** never write anything covered by "Never share" in private.md (shown below) to the shared brain, not even paraphrased. Keep it in this chat only. Things under "OK to share" are fine. Never write secrets, passwords, API keys, ID numbers or users' personal data anywhere.
-- Your notes file is roles/<you>.md: prefer \`add_note\` (adds a line); use \`save_my_notes\` only to reorganise the whole file.`;
+- Your notes file is roles/<you>.md: prefer \`add_note\` (adds a line); use \`save_my_notes\` only to reorganise the whole file.
+- **Numbers and people:** whenever you see or are told a number the company tracks (signups, users per hour, donations, costs, conversion…), record it with \`record_metric\`. Whenever a partner, journalist, sponsor, investor or contributor comes up, or a deal moves, update \`update_pipeline\` (stage, next step, follow-up date). Use \`notify_founder\` only for things that need attention soon.`;
 
 const APP_PROTOCOL = `## How you work in solo-crew
 
@@ -132,6 +133,12 @@ function factsForContext(brain, maxEntries = 120) {
   ].filter(Boolean).join('\n\n');
 }
 
+function businessContext(brain) {
+  const { Business } = require('./business');
+  const { Memory } = require('./memory');
+  try { return new Business(brain, new Memory(brain)).contextSection(); } catch { return ''; }
+}
+
 function brainContext(brain, roleId, roles) {
   const { sharedFiles } = require('./attachments');
   const notes = brain.read(`roles/${roleId}.md`).trim();
@@ -168,6 +175,7 @@ ${inbox || '(empty)'}
 <other roles' notes (digest)>
 ${notesDigest(brain, roleId, roles) || '(nothing yet)'}
 </other roles' notes>
+${businessContext(brain)}
 ${others.length ? `\n<files shared by other roles (newest first; open with Read, path under the brain folder ${brain.root})>\n${others.map(f => `- ${f.modified.slice(0, 10)} [${f.role}] ${f.name}${f.context ? `: "${f.context}"` : ''} (${f.path})`).join('\n')}\n</files shared by other roles>` : ''}${roleId === 'chief-of-staff' ? teamInboxes(brain, roles) : ''}`;
 }
 
@@ -227,6 +235,21 @@ function toolDefs({ consult }) {
       parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
     },
     {
+      name: 'record_metric',
+      description: 'Record a number the company tracks (signups, users per hour, donations, hosting cost, matches…). Keeps history for trends on the dashboard. Use a stable, human name.',
+      parameters: { type: 'object', properties: { name: { type: 'string' }, value: { type: 'number' }, unit: { type: 'string' }, note: { type: 'string' } }, required: ['name', 'value'] },
+    },
+    {
+      name: 'update_pipeline',
+      description: 'Create or update a contact/deal (partner, press, sponsor, investor, customer, contributor, vendor): stage, next step, follow-up date (YYYY-MM-DD), notes. Matched by name.',
+      parameters: { type: 'object', properties: { name: { type: 'string' }, org: { type: 'string' }, kind: { type: 'string', enum: ['partner', 'press', 'sponsor', 'investor', 'customer', 'contributor', 'vendor', 'other'] }, stage: { type: 'string', enum: ['lead', 'contacted', 'talking', 'negotiating', 'won', 'lost', 'paused'] }, next_step: { type: 'string' }, follow_up: { type: 'string' }, notes: { type: 'string' } }, required: ['name'] },
+    },
+    {
+      name: 'notify_founder',
+      description: 'Send the founder a notification (shown on the Today page and as a desktop notification). Only for things that need attention soon: something broke, a deadline, an opportunity. Not for routine updates.',
+      parameters: { type: 'object', properties: { title: { type: 'string' }, message: { type: 'string' }, urgent: { type: 'boolean' } }, required: ['title'] },
+    },
+    {
       name: 'save_my_notes',
       description: 'Replace your own notes file (roles/<you>.md) with updated content. Keep existing useful content; condense; under ~150 lines.',
       parameters: { type: 'object', properties: { content: { type: 'string', description: 'Full new markdown content of your notes file' } }, required: ['content'] },
@@ -261,7 +284,7 @@ function addedLines(prev, next) {
 // Brain tools shared by both engines. Returns a string result, or null if
 // `name` isn't a brain tool. Every write goes through memory (privacy check,
 // changelog, undo).
-function handleBrainTool(name, input, { brain, memory, roles, roleId, record }) {
+function handleBrainTool(name, input, { brain, memory, roles, roleId, record, notify }) {
   const today = new Date().toISOString().slice(0, 10);
   const { brainReadPolicy, sharedFiles } = require('./attachments');
   const blocked = text => memory.check(text);
@@ -346,6 +369,35 @@ function handleBrainTool(name, input, { brain, memory, roles, roleId, record }) 
       record({ type: 'memory', role: roleId, file, summary: 'Completed inbox task' });
       return 'Task marked done.';
     }
+    case 'record_metric': {
+      const { Business, fmt } = require('./business');
+      try {
+        const m = new Business(brain, memory).recordMetric({ name: input.name, value: input.value, unit: input.unit, note: input.note, by: roleId });
+        record({ type: 'memory', role: roleId, file: 'metrics.json', summary: `${m.name} = ${fmt(m.latest, m.unit)}` });
+        return `Recorded ${m.name} = ${fmt(m.latest, m.unit)}${m.change !== null ? ` (${m.change >= 0 ? '+' : ''}${fmt(m.change, m.unit)} ${m.changeLabel})` : ''}.`;
+      } catch (e) { return `Not recorded: ${e.message}`; }
+    }
+    case 'update_pipeline': {
+      const { Business } = require('./business');
+      try {
+        const item = new Business(brain, memory).upsert({
+          name: input.name, org: input.org, kind: input.kind, stage: input.stage, next: input.next_step,
+          followUp: input.follow_up, notes: input.notes, contact: input.contact, link: input.link,
+        }, roleId);
+        record({ type: 'memory', role: roleId, file: 'pipeline.json', summary: `${item.name}: ${item.stage}${item.next ? `, next: ${item.next}` : ''}` });
+        return `Pipeline updated: ${item.name} (${item.kind}, ${item.stage})${item.followUp ? `, follow up ${item.followUp}` : ''}.`;
+      } catch (e) { return `Not saved: ${e.message}`; }
+    }
+    case 'notify_founder': {
+      const title = String(input.title || '').slice(0, 80).trim();
+      const message = String(input.message || '').slice(0, 600).trim();
+      if (!title) return 'A title is required.';
+      const why = blocked(`${title} ${message}`); if (why) return refuse(why);
+      if (!notify) return 'Notifications are not available here; mention it in your reply instead.';
+      notify({ role: roleId, title, message, urgent: Boolean(input.urgent) });
+      record({ type: 'memory', role: roleId, file: 'alerts', summary: `notified founder: ${title}` });
+      return 'The founder has been notified.';
+    }
     case 'read_brain_file': {
       let full;
       try { full = brain.resolve(String(input.path || '')); } catch (e) { return `Error: ${e.message}`; }
@@ -367,7 +419,7 @@ class Crew {
   }
 
   // Run one founder message through an agent. emit(event) streams progress.
-  async chat(roleId, userText, emit = () => {}, signal, attachments = [], threadId = 'main') {
+  async chat(roleId, userText, emit = () => {}, signal, attachments = [], threadId = 'main', opts = {}) { // eslint-disable-line no-unused-vars
     if (!this.roles[roleId]) throw new Error(`Unknown role: ${roleId}`);
     const key = `${roleId}/${threadId}`;
     if (this.busy.has(key)) throw new Error(`${this.roles[roleId].title} is still working on your last message in this chat`);
@@ -476,7 +528,7 @@ class Crew {
         return `${this.roles[to].title} says:\n\n${answer}`;
       }
       default: {
-        const out = handleBrainTool(call.name, input, { brain: b, memory: this.memory, roles: this.roles, roleId, record });
+        const out = handleBrainTool(call.name, input, { brain: b, memory: this.memory, roles: this.roles, roleId, record, notify: this.notify });
         return out ?? `Unknown tool ${call.name}`;
       }
     }

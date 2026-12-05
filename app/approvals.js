@@ -5,10 +5,10 @@ const crypto = require('crypto');
 const TIMEOUT_MS = 10 * 60 * 1000;
 
 class Approvals {
-  constructor() { this.pending = new Map(); }
+  constructor({ onEvent = () => {} } = {}) { this.pending = new Map(); this.onEvent = onEvent; }
 
   // Returns a promise resolving to 'allow' | 'always' | 'deny'.
-  request({ role, tool, request, emit, signal }) {
+  request({ role, tool, request, emit, signal, timeoutMs = TIMEOUT_MS, unattended = false }) {
     const id = crypto.randomBytes(9).toString('base64url');
     return new Promise(resolve => {
       const finish = decision => {
@@ -16,12 +16,16 @@ class Approvals {
         clearTimeout(timer);
         this.pending.delete(id);
         emit({ type: 'approval_done', id, decision });
+        this.onEvent({ type: 'approval_done', id, decision });
         resolve(decision);
       };
-      const timer = setTimeout(() => finish('deny'), TIMEOUT_MS);
+      const timer = setTimeout(() => finish('deny'), timeoutMs);
       signal?.addEventListener('abort', () => finish('deny'), { once: true });
-      this.pending.set(id, { id, role, tool, request, finish });
-      emit({ type: 'approval_request', id, role, tool, ...request });
+      const at = new Date().toISOString();
+      this.pending.set(id, { id, role, tool, request: { ...request, at, unattended }, finish });
+      emit({ type: 'approval_request', id, role, tool, ...request, at, unattended });
+      // Also tell every open window (approvals from automations have no chat open).
+      this.onEvent({ type: 'approval_request', id, role, tool, ...request, at, unattended });
     });
   }
 

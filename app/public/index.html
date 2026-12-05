@@ -14,6 +14,11 @@
       <span class="mark" aria-hidden="true"><i data-group="Lead"></i><i data-group="Product"></i><i data-group="Engineering"></i><i data-group="Growth"></i><i data-group="Business"></i></span>
       <span class="logo">solo-crew<span class="sub">your one-person company</span></span>
     </div>
+    <div class="top-nav">
+      <button id="todayBtn" class="ghost">🏠 Today <span id="todayBadge" class="badge" hidden></span></button>
+      <button id="pipelineBtn" class="ghost">🤝 Pipeline</button>
+      <button id="autoBtn" class="ghost">⏱ Automations</button>
+    </div>
     <nav id="roles" aria-label="Specialists"></nav>
     <div class="side-foot">
       <button id="brainBtn" class="ghost">🧠 Company brain</button>
@@ -90,6 +95,48 @@
           <textarea id="brainEditor" spellcheck="false"></textarea>
         </div>
       </div>
+    </section>
+    <section id="todayView" hidden>
+      <header class="chat-head">
+        <button class="ghost icon-btn menu-btn" aria-label="Show specialists">☰</button>
+        <div class="who">
+          <span class="head-avatar">🏠</span>
+          <div>
+            <h1>Today</h1>
+            <p class="muted small" id="todaySub">What needs you, how the company is doing, what the team did.</p>
+          </div>
+        </div>
+        <button id="refreshToday" class="ghost">Refresh</button>
+      </header>
+      <div id="todayBody" class="settings"></div>
+    </section>
+    <section id="pipelineView" hidden>
+      <header class="chat-head">
+        <button class="ghost icon-btn menu-btn" aria-label="Show specialists">☰</button>
+        <div class="who">
+          <span class="head-avatar">🤝</span>
+          <div>
+            <h1>Pipeline</h1>
+            <p class="muted small" id="pipelineSub">Partners, press, sponsors, investors and contributors, with follow-ups.</p>
+          </div>
+        </div>
+        <button id="addDealBtn" class="primary">＋ Add</button>
+      </header>
+      <div id="pipelineBody" class="settings"></div>
+    </section>
+    <section id="autoView" hidden>
+      <header class="chat-head">
+        <button class="ghost icon-btn menu-btn" aria-label="Show specialists">☰</button>
+        <div class="who">
+          <span class="head-avatar">⏱</span>
+          <div>
+            <h1>Automations</h1>
+            <p class="muted small" id="autoSub">Specialists doing recurring work on a schedule while you are away.</p>
+          </div>
+        </div>
+        
+      </header>
+      <div id="autoBody" class="settings"></div>
     </section>
     <section id="memoryView" hidden>
       <header class="chat-head">

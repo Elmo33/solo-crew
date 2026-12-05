@@ -42,7 +42,7 @@ function parseJson(text) {
 }
 
 // A "model" is async (system, prompt) -> text.
-function sdkModel(model = process.env.CREW_CAPTURE_MODEL || 'haiku') {
+function sdkModel(model = process.env.CREW_CAPTURE_MODEL || 'haiku', onCost = () => {}) {
   return async (system, prompt) => {
     const sdk = await import('@anthropic-ai/claude-agent-sdk');
     let out = '';
@@ -56,6 +56,7 @@ function sdkModel(model = process.env.CREW_CAPTURE_MODEL || 'haiku') {
       },
     })) {
       if (m.type === 'result') {
+        onCost(Number(m.total_cost_usd) || 0);
         if (m.subtype !== 'success') throw new Error(m.subtype);
         out = m.result;
       }

@@ -474,6 +474,11 @@ function showView(v) {
   $('#integrationsView').hidden = v !== 'integrations';
   $('#memoryView').hidden = v !== 'memory';
   $('#memoryBtn').classList.toggle('active', v === 'memory');
+  for (const k of ['today', 'pipeline', 'auto']) {
+    $(`#${k}View`).hidden = v !== k;
+    $(`#${k}Btn`).classList.toggle('active', v === k);
+  }
+  if (v !== 'chat') { state.current && document.querySelectorAll('#roles .active').forEach(el => el.classList.remove('active')); }
   $('#brainBtn').classList.toggle('active', v === 'brain');
   $('#integrationsBtn').classList.toggle('active', v === 'integrations');
 }
@@ -527,7 +532,7 @@ $('#brainEditor').addEventListener('keydown', e => {
 window.addEventListener('beforeunload', e => { if (state.brainDirty || state.sending.size) { e.preventDefault(); e.returnValue = ''; } });
 
 // mobile nav
-for (const id of ['#menuBtn', '#menuBtn2', '#menuBtn3', '#menuBtn4']) $(id).addEventListener('click', e => { e.stopPropagation(); document.body.classList.toggle('nav-open'); });
+for (const el of [...['#menuBtn', '#menuBtn2', '#menuBtn3', '#menuBtn4'].map($), ...document.querySelectorAll('.menu-btn')]) el.addEventListener('click', e => { e.stopPropagation(); document.body.classList.toggle('nav-open'); });
 $('#main').addEventListener('click', () => document.body.classList.remove('nav-open'));
 
 // ------------------------------------------------------------- config
@@ -711,6 +716,327 @@ $('#chatView').addEventListener('drop', e => {
 // Dropping a file anywhere else must not navigate away from the app.
 window.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
 window.addEventListener('drop', e => { if (hasFiles(e)) e.preventDefault(); });
+
+// ---------------------------------------------------------------- Today
+const money = n => `$${(Number(n) || 0) < 10 ? (Number(n) || 0).toFixed(2) : Math.round(n)}`;
+const fmtNum = (v, unit = '') => {
+  if (v === null || v === undefined) return '–';
+  const s = Math.abs(v) >= 1e6 ? `${(v / 1e6).toFixed(2)}M` : Math.abs(v) >= 1e4 ? `${(v / 1e3).toFixed(1)}k` : String(Math.round(v * 100) / 100);
+  return unit === '$' || unit === '€' ? `${unit}${s}` : unit ? `${s} ${esc(unit)}` : s;
+};
+function sparkline(series) {
+  if (!series || series.length < 2) return '';
+  const vals = series.map(p => p.value);
+  const min = Math.min(...vals), max = Math.max(...vals), span = max - min || 1;
+  const W = 200, H = 42;
+  const pts = vals.map((v, i) => [i * (W / (vals.length - 1)), H - 3 - ((v - min) / span) * (H - 6)]);
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join('');
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><path class="area" d="${line}L${W},${H}L0,${H}Z"/><path class="line" d="${line}"/></svg>`;
+}
+const roleChip = id => { const r = state.byId[id]; return r ? `<span class="role-pill" data-group="${esc(r.group)}">${r.icon} ${esc(r.title)}</span>` : esc(id); };
+
+async function openToday() {
+  if (!(await confirmLeaveBrain())) return;
+  showView('today');
+  document.body.classList.remove('nav-open');
+  await renderToday();
+}
+async function renderToday() {
+  const d = await api('/api/today');
+  state.today = d;
+  updateTodayBadge(d);
+  const att = d.approvals.length + d.alerts.length + d.due.length;
+  const card = (title, count, body, cls = '') => `<div class="dash-card ${cls}"><h3>${title}${count !== null ? `<span class="count">${count}</span>` : ''}</h3>${body}</div>`;
+  const list = (items, empty) => items.length ? `<ul>${items.join('')}</ul>` : `<div class="empty-line">${empty}</div>`;
+  const approvalsCard = card('✋ Waiting for your approval', d.approvals.length, list(d.approvals.map(a =>
+    `<li><span class="grow">${roleChip(a.role)} ${esc(a.summary || a.tool)}${a.unattended ? ' <span class="pill">automation</span>' : ''}</span><button class="ghost" data-approval="${esc(a.id)}">Review</button></li>`), 'Nothing waiting.'), d.approvals.length ? 'attention' : '');
+  const alertsCard = card('🔔 Alerts', d.alerts.length, list(d.alerts.slice(0, 8).map(a =>
+    `<li><span class="grow">${a.urgent ? '🔴 ' : ''}<b>${esc(a.title)}</b>${a.message ? `<br><span class="muted small">${esc(a.message)}</span>` : ''}<br><span class="muted small">${roleChip(a.role)} ${ago(a.at)}</span></span></li>`), 'No new alerts.')
+    + (d.alerts.length ? '<div class="inline-form"><button class="ghost" data-read-alerts>Mark all read</button></div>' : ''), d.alerts.length ? 'attention' : '');
+  const dueCard = card('📅 Follow-ups due', d.due.length, list(d.due.map(i =>
+    `<li><span class="grow"><b>${esc(i.name)}</b> <span class="muted small">${esc(i.stage)}, due ${esc(i.followUp)}</span>${i.next ? `<br><span class="small">${esc(i.next)}</span>` : ''}</span></li>`), `Nothing due. ${d.pipeline} open in the pipeline.`), d.due.length ? 'attention' : '');
+  const inboxCard = card('📥 Open tasks', d.inbox.length, list(d.inbox.slice(0, 8).map(t =>
+    `<li><span class="grow">${roleChip(t.role)} <span class="small">${esc(t.text)}</span></span></li>`), 'No open tasks in any inbox.'));
+  const metricsHtml = d.metrics.length ? `<div class="dash-grid">${d.metrics.slice(0, 12).map(m => {
+    const up = m.change > 0, down = m.change < 0;
+    return `<div class="dash-card metric-card" data-group="Product"><h3>${esc(m.name)}<span class="count">${ago(m.latestAt)}</span></h3>
+      <div class="big-number">${fmtNum(m.latest, m.unit)}</div>
+      ${m.change !== null ? `<div class="delta ${up ? 'up' : down ? 'down' : ''}">${up ? '▲' : down ? '▼' : '■'} ${fmtNum(Math.abs(m.change), m.unit)} ${esc(m.changeLabel)}</div>` : '<div class="delta muted">first value</div>'}
+      ${sparkline(m.series)}</div>`;
+  }).join('')}</div>` : `<div class="form-card"><p class="muted small">No numbers yet. Turn on the <b>Daily numbers</b> automation, ask a specialist to "record our signups", or add one here.</p></div>`;
+  const u = d.usage;
+  const maxDay = Math.max(...u.days.map(x => x.cost), 0.0001);
+  const spendCard = card('💳 AI spend', null, `
+    <div class="big-number">${money(u.today)}<span class="muted small"> today${u.budget ? ` of ${money(u.budget)}` : ''}</span></div>
+    <div class="muted small">${money(u.month)} this month${Object.keys(u.byRole).length ? `, most on ${esc(state.byId[Object.entries(u.byRole).sort((a, b) => b[1] - a[1])[0][0]]?.title || Object.entries(u.byRole).sort((a, b) => b[1] - a[1])[0][0])}` : ''}</div>
+    <div class="bars" title="Last 30 days">${u.days.map((x, i) => `<span class="${i === u.days.length - 1 ? 'today' : ''}" style-h="${Math.round((x.cost / maxDay) * 100)}" title="${x.day}: ${money(x.cost)}"></span>`).join('')}</div>
+    <div class="inline-form"><button class="ghost" data-open-settings>Budget and models</button></div>
+    <div id="settingsBox" hidden></div>`);
+  const autoCard = card('⏱ Automations', d.automations.length, list(d.automations.slice(0, 6).map(a =>
+    `<li><span class="status-dot ${a.running ? 'ok' : a.lastStatus === 'error' ? 'error' : a.enabled ? 'ok' : 'idle'}"></span><span class="grow"><b>${esc(a.name)}</b> <span class="muted small">${a.running ? 'running now' : a.enabled ? (a.nextRunAt ? `next ${new Date(a.nextRunAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : 'ended') : 'paused'}</span></span></li>`),
+    'None yet. Start with the Morning brief.') + '<div class="inline-form"><button class="ghost" data-goto-auto>Manage</button></div>');
+  const runsCard = card('🧾 What the team did', d.runs.length, list(d.runs.slice(0, 6).map(r =>
+    `<li><span class="status-dot ${r.status}"></span><span class="grow"><button class="link" data-open-thread="${esc(r.role)}|${esc(r.thread)}">${esc(r.name)}</button> <span class="muted small">${ago(r.at)}</span><br><span class="small">${esc(r.summary.slice(0, 160))}</span></span></li>`), 'No automation runs yet.'));
+  const learnedCard = card('🧠 Learned today', d.newFacts.length, list(d.newFacts.map(f =>
+    `<li><span class="grow small">${roleChip(f.role)} ${esc(f.text)}</span></li>`), 'Nothing new yet today.'));
+  $('#todayBody').innerHTML = `
+    <div class="tabs"><span class="muted small">${new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}. ${att ? `<b>${att} thing${att > 1 ? 's' : ''} need you.</b>` : 'Nothing needs you right now.'}</span>
+      ${'Notification' in window && Notification.permission === 'default' ? '<button class="ghost push-right" data-notify-perm>Turn on desktop notifications</button>' : ''}</div>
+    <div class="dash-grid">${approvalsCard}${alertsCard}${dueCard}${inboxCard}</div>
+    <h2>Key numbers</h2>
+    ${metricsHtml}
+    <div class="inline-form" id="addMetricForm"><input name="name" placeholder="Metric, e.g. Signups" aria-label="Metric name"><input name="value" placeholder="Value" inputmode="decimal" aria-label="Value" size="8"><input name="unit" placeholder="Unit (optional)" size="8" aria-label="Unit"><button class="ghost" data-add-metric>Record</button></div>
+    <h2>Team</h2>
+    <div class="dash-grid">${spendCard}${autoCard}${runsCard}${learnedCard}</div>`;
+  // bar heights via CSSOM (no inline style attributes under the page's CSP)
+  document.querySelectorAll('.bars span[style-h]').forEach(s => { s.style.height = `${Math.max(2, s.getAttribute('style-h'))}%`; });
+  document.querySelector('[data-notify-perm]')?.style.setProperty('margin-left', 'auto');
+}
+function updateTodayBadge(d) {
+  const n = d.approvals.length + d.alerts.length + d.due.length;
+  $('#todayBadge').hidden = !n;
+  $('#todayBadge').textContent = n;
+}
+$('#todayBody').addEventListener('click', async e => {
+  const t = e.target.closest('button');
+  if (!t) return;
+  if (t.dataset.approval) { const a = state.today.approvals.find(x => x.id === t.dataset.approval); if (a) showApproval(a); return; }
+  if (t.matches('[data-read-alerts]')) { await api('/api/alerts/read', { method: 'POST', body: JSON.stringify({}) }); return renderToday(); }
+  if (t.matches('[data-goto-auto]')) return openAutomations();
+  if (t.dataset.openThread) { const [role, thread] = t.dataset.openThread.split('|'); await loadThreads(role); return openChat(role, thread); }
+  if (t.matches('[data-notify-perm]')) { await Notification.requestPermission(); return renderToday(); }
+  if (t.matches('[data-open-settings]')) return toggleSettings();
+  if (t.matches('[data-add-metric]')) {
+    const f = $('#addMetricForm');
+    const body = { name: f.querySelector('[name=name]').value, value: f.querySelector('[name=value]').value, unit: f.querySelector('[name=unit]').value };
+    try { await api('/api/metrics', { method: 'POST', body: JSON.stringify(body) }); toast(`Recorded ${body.name}`); renderToday(); }
+    catch (err) { toast(err.message, true); }
+    return;
+  }
+  if (t.matches('[data-save-settings]')) {
+    const box = $('#settingsBox');
+    const models = Object.fromEntries([...box.querySelectorAll('[data-model-role]')].map(s => [s.dataset.modelRole, s.value]));
+    try {
+      await api('/api/settings', { method: 'PUT', body: JSON.stringify({ dailyBudgetUsd: box.querySelector('[name=budget]').value || null, models }) });
+      toast('Saved'); renderToday();
+    } catch (err) { toast(err.message, true); }
+  }
+});
+async function toggleSettings() {
+  const box = $('#settingsBox');
+  if (!box.hidden) { box.hidden = true; return; }
+  const s = await api('/api/settings');
+  box.hidden = false;
+  box.innerHTML = `<div class="inline-form"><label class="small">Daily budget (USD) <input name="budget" inputmode="decimal" size="6" value="${s.dailyBudgetUsd ?? ''}" placeholder="no limit"></label></div>
+    <p class="muted small">When today's spend reaches the budget, chats and automations pause until tomorrow. Costs are estimates; on a Claude plan they show what the same usage would cost on the API.</p>
+    <div class="sub-head">Model per specialist</div>
+    <p class="muted small">Haiku is fastest and cheapest (fine for support, drafts, triage); Opus is strongest (architecture, legal, tricky code). Default follows Claude Code.</p>
+    ${state.roles.map(r => `<div class="inline-form"><span class="grow small">${r.icon} ${esc(r.title)}</span><select data-model-role="${r.id}" aria-label="Model for ${esc(r.title)}">
+      ${['', 'haiku', 'sonnet', 'opus'].map(m => `<option value="${m}"${(s.models[r.id] || '') === m ? ' selected' : ''}>${m ? m[0].toUpperCase() + m.slice(1) : 'Default'}</option>`).join('')}</select></div>`).join('')}
+    <div class="inline-form"><button class="primary" data-save-settings>Save</button></div>`;
+}
+$('#todayBtn').addEventListener('click', openToday);
+$('#refreshToday').addEventListener('click', renderToday);
+
+// ------------------------------------------------------------- Pipeline
+const pipe = { data: null, editing: null };
+async function openPipeline() {
+  if (!(await confirmLeaveBrain())) return;
+  showView('pipeline');
+  document.body.classList.remove('nav-open');
+  pipe.data = await api('/api/pipeline');
+  renderPipeline();
+}
+function renderPipeline() {
+  const { items, stages, kinds } = pipe.data;
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const e = pipe.editing;
+  const form = e ? `<form class="form-card" id="dealForm">
+    <h3>${e.id ? `Edit ${esc(e.name)}` : 'Add a contact or deal'}</h3>
+    <div class="form-grid">
+      <label class="field">Name<input name="name" value="${esc(e.name || '')}" required></label>
+      <label class="field">Organisation<input name="org" value="${esc(e.org || '')}"></label>
+      <label class="field">Type<select name="kind">${kinds.map(k => `<option${(e.kind || 'partner') === k ? ' selected' : ''}>${k}</option>`).join('')}</select></label>
+      <label class="field">Stage<select name="stage">${stages.map(k => `<option${(e.stage || 'lead') === k ? ' selected' : ''}>${k}</option>`).join('')}</select></label>
+      <label class="field">Next step<input name="next" value="${esc(e.next || '')}"></label>
+      <label class="field">Follow up on<input name="followUp" type="date" value="${esc(e.followUp || '')}"></label>
+    </div>
+    <label class="field">Notes<textarea name="notes" rows="3">${esc(e.notes || '')}</textarea></label>
+    <div class="form-actions">${e.id ? '<button type="button" class="ghost danger-text" data-remove-deal>Remove</button>' : ''}<button type="button" class="ghost" data-cancel-deal>Cancel</button><button class="primary">Save</button></div>
+  </form>` : '';
+  const cols = stages.map(st => {
+    const its = items.filter(i => i.stage === st);
+    if (!its.length && ['lost', 'paused'].includes(st)) return '';
+    return `<div class="stage-col"><h3>${esc(st[0].toUpperCase() + st.slice(1))}<span>${its.length}</span></h3>
+      ${its.map(i => `<button class="deal${i.followUp && i.followUp <= todayIso && !['won', 'lost'].includes(i.stage) ? ' due' : ''}" data-deal="${esc(i.id)}">
+        <b>${esc(i.name)}</b><span class="muted">${esc(i.kind)}${i.org ? `, ${esc(i.org)}` : ''}</span>
+        ${i.next ? `<span class="small">${esc(i.next)}</span>` : ''}
+        ${i.followUp ? `<span class="muted">Follow up ${esc(i.followUp)}</span>` : ''}</button>`).join('') || '<div class="empty-line muted small">–</div>'}
+    </div>`;
+  }).join('');
+  $('#pipelineBody').innerHTML = `${form}
+    <p class="intro">Specialists add and update these as you talk (for example "Equals agreed to a one-week banner swap"). Follow-ups that are due show on Today and in the morning brief.</p>
+    ${items.length ? `<div class="stage-cols">${cols}</div>` : '<div class="list"><div class="empty-state">No contacts yet. Click Add, or tell a specialist about a partner, journalist or sponsor.</div></div>'}`;
+}
+$('#addDealBtn').addEventListener('click', () => { pipe.editing = {}; renderPipeline(); $('#dealForm [name=name]')?.focus(); });
+$('#pipelineBody').addEventListener('click', async e => {
+  const d = e.target.closest('[data-deal]');
+  if (d) { pipe.editing = pipe.data.items.find(i => i.id === d.dataset.deal); renderPipeline(); $('#pipelineBody').scrollTop = 0; return; }
+  if (e.target.closest('[data-cancel-deal]')) { pipe.editing = null; return renderPipeline(); }
+  if (e.target.closest('[data-remove-deal]')) {
+    if (!confirm(`Remove ${pipe.editing.name}?`)) return;
+    await api(`/api/pipeline/${pipe.editing.id}`, { method: 'DELETE' });
+    pipe.editing = null; pipe.data = await api('/api/pipeline'); renderPipeline();
+  }
+});
+$('#pipelineBody').addEventListener('submit', async e => {
+  e.preventDefault();
+  const fd = Object.fromEntries(new FormData(e.target));
+  try {
+    await api('/api/pipeline', { method: 'POST', body: JSON.stringify({ ...fd, id: pipe.editing.id }) });
+    toast('Saved'); pipe.editing = null; pipe.data = await api('/api/pipeline'); renderPipeline();
+  } catch (err) { toast(err.message, true); }
+});
+$('#pipelineBtn').addEventListener('click', openPipeline);
+
+// ----------------------------------------------------------- Automations
+const auto = { data: null, editing: null };
+async function openAutomations() {
+  if (!(await confirmLeaveBrain())) return;
+  showView('auto');
+  document.body.classList.remove('nav-open');
+  auto.data = await api('/api/automations');
+  renderAutomations();
+}
+function scheduleFields(s = { kind: 'daily', time: '09:00' }) {
+  const days = s.days || [];
+  return `<div class="form-grid">
+    <label class="field">How often<select name="kind"><option value="daily"${s.kind === 'daily' ? ' selected' : ''}>Daily</option><option value="weekly"${s.kind === 'weekly' ? ' selected' : ''}>Weekly</option><option value="hourly"${s.kind === 'hourly' ? ' selected' : ''}>Every N minutes</option></select></label>
+    <label class="field">At (daily/weekly)<input name="time" type="time" value="${esc(s.time || '09:00')}"></label>
+    <label class="field">Every (minutes)<input name="every" type="number" min="15" step="15" value="${esc(s.every || 60)}"></label>
+    <label class="field">Between<input name="from" type="time" value="${esc(s.from || '09:00')}"></label>
+    <label class="field">and<input name="to" type="time" value="${esc(s.to || '23:00')}"></label>
+  </div>
+  <div class="field">Days <div class="picker-items">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((n, i) => `<label class="picker-item" data-group="Engineering"><input type="checkbox" name="days" value="${i + 1}"${days.includes(i + 1) ? ' checked' : ''}>${n}</label>`).join('')}</div><span class="muted small">None ticked = every day.</span></div>`;
+}
+function renderAutomations() {
+  const d = auto.data;
+  if (d.engine !== 'agent') { $('#autoBody').innerHTML = '<div class="form-card"><p>Automations need the Claude engine.</p></div>'; return; }
+  const e = auto.editing;
+  const form = e ? `<form class="form-card" id="autoForm">
+    <h3>${e.id ? `Edit ${esc(e.name)}` : 'New automation'}</h3>
+    <div class="form-grid">
+      <label class="field">Name<input name="name" value="${esc(e.name || '')}" required></label>
+      <label class="field">Specialist<select name="role">${state.roles.map(r => `<option value="${r.id}"${e.role === r.id ? ' selected' : ''}>${r.icon} ${esc(r.title)}</option>`).join('')}</select></label>
+      <label class="field">Stop after (optional)<input name="until" type="date" value="${esc(e.until || '')}"></label>
+    </div>
+    <label class="field">What should it do each time?<textarea name="prompt" rows="5" required>${esc(e.prompt || '')}</textarea></label>
+    ${scheduleFields(e.schedule)}
+    <div class="form-actions"><button type="button" class="ghost" data-cancel-auto>Cancel</button><button class="primary">Save</button></div>
+  </form>` : '';
+  const used = new Set(d.items.map(a => a.template).filter(Boolean));
+  const gallery = d.templates.filter(t => !used.has(t.key)).map(t => `
+    <button class="add-card" data-template="${esc(t.key)}"><span class="row-icon">${t.icon}</span><span><b>${esc(t.name)}</b><span class="muted">${esc(t.blurb)} ${roleChip(t.role)}</span></span></button>`).join('');
+  const items = d.items.map(a => `
+    <div class="row" data-auto="${esc(a.id)}">
+      <span class="row-icon">${esc(a.icon || '⏱')}</span>
+      <div class="row-main">
+        <div class="row-title">${esc(a.name)} ${roleChip(a.role)} ${a.enabled ? '' : '<span class="pill">Paused</span>'}${a.running ? '<span class="pill safe"><span class="spinner"></span> Running</span>' : ''}</div>
+        <div class="muted small">${esc(a.scheduleText)}${a.until ? `, until ${esc(a.until)}` : ''}. ${a.nextRunAt && a.enabled ? `Next: ${new Date(a.nextRunAt).toLocaleString([], { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}.` : ''}</div>
+        ${a.lastRunAt ? `<div class="small"><span class="status-dot ${a.lastStatus}"></span> ${ago(a.lastRunAt)}: ${esc((a.lastSummary || '').slice(0, 180))} <button class="link" data-open-thread="${esc(a.role)}|auto-${esc(a.id)}">Open</button></div>` : ''}
+      </div>
+      <div class="row-actions">
+        <button class="ghost" data-run-auto ${a.running ? 'disabled' : ''}>Run now</button>
+        <button class="ghost" data-toggle-auto>${a.enabled ? 'Pause' : 'Resume'}</button>
+        <button class="ghost" data-edit-auto>Edit</button>
+        <button class="ghost danger-text" data-delete-auto>Delete</button>
+      </div>
+    </div>`).join('');
+  const spend = d.runs.reduce((n, r) => n + (r.cost || 0), 0);
+  $('#autoBody').innerHTML = `${form}
+    <p class="intro">Each run starts fresh (cheap) and posts its result in the specialist's own chat for that automation. Anything that needs approval waits for you on Today. Runs only happen while solo-crew is running on this computer; missed runs happen once when it starts again.${d.runs.length ? ` Last ${d.runs.length} runs cost about ${money(spend)}.` : ''}</p>
+    <div class="list">${items || '<div class="empty-state">No automations yet. Pick one below.</div>'}</div>
+    <h2>Add an automation</h2>
+    <div class="add-grid">${gallery}<button class="add-card" data-custom-auto><span class="row-icon">✳️</span><span><b>Custom</b><span class="muted">Any specialist, any instructions, any schedule.</span></span></button></div>`;
+}
+function readScheduleForm(f) {
+  const fd = new FormData(f);
+  return { kind: fd.get('kind'), time: fd.get('time'), every: Number(fd.get('every')), from: fd.get('from'), to: fd.get('to'), days: fd.getAll('days').map(Number) };
+}
+$('#autoBody').addEventListener('click', async e => {
+  const t = e.target.closest('button');
+  if (!t) return;
+  const reload = async () => { auto.data = await api('/api/automations'); renderAutomations(); };
+  try {
+    if (t.dataset.template) { await api('/api/automations', { method: 'POST', body: JSON.stringify({ template: t.dataset.template }) }); toast('Automation added'); return reload(); }
+    if (t.matches('[data-custom-auto]')) { auto.editing = { role: state.current || 'chief-of-staff', schedule: { kind: 'daily', time: '09:00' } }; renderAutomations(); return; }
+    if (t.matches('[data-cancel-auto]')) { auto.editing = null; return renderAutomations(); }
+    if (t.dataset.openThread) { const [role, thread] = t.dataset.openThread.split('|'); await loadThreads(role); return openChat(role, thread); }
+    const row = t.closest('[data-auto]');
+    if (!row) return;
+    const a = auto.data.items.find(x => x.id === row.dataset.auto);
+    if (t.matches('[data-run-auto]')) { await api(`/api/automations/${a.id}/run`, { method: 'POST' }); toast(`${a.name} started`); return reload(); }
+    if (t.matches('[data-toggle-auto]')) { await api(`/api/automations/${a.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: !a.enabled }) }); return reload(); }
+    if (t.matches('[data-edit-auto]')) { auto.editing = a; renderAutomations(); $('#autoBody').scrollTop = 0; return; }
+    if (t.matches('[data-delete-auto]')) { if (!confirm(`Delete "${a.name}"? Its past results stay in the chat.`)) return; await api(`/api/automations/${a.id}`, { method: 'DELETE' }); return reload(); }
+  } catch (err) { toast(err.message, true); }
+});
+$('#autoBody').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.target;
+  const fd = new FormData(f);
+  const body = { name: fd.get('name'), role: fd.get('role'), prompt: fd.get('prompt'), until: fd.get('until') || null, schedule: readScheduleForm(f) };
+  try {
+    if (auto.editing.id) await api(`/api/automations/${auto.editing.id}`, { method: 'PATCH', body: JSON.stringify(body) });
+    else await api('/api/automations', { method: 'POST', body: JSON.stringify(body) });
+    toast('Saved'); auto.editing = null; auto.data = await api('/api/automations'); renderAutomations();
+  } catch (err) { toast(err.message, true); }
+});
+$('#autoBtn').addEventListener('click', openAutomations);
+
+// ------------------------------------------------------- live events
+// One stream for approvals, alerts and automation results from anywhere.
+async function connectEvents() {
+  try {
+    const res = await fetch('/api/events', { headers: HEADERS });
+    if (!res.ok) throw new Error(res.statusText);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n\n')) >= 0) {
+        const chunk = buf.slice(0, idx); buf = buf.slice(idx + 2);
+        const line = chunk.split('\n').find(l => l.startsWith('data: '));
+        if (line) handleLiveEvent(JSON.parse(line.slice(6)));
+      }
+    }
+  } catch { /* reconnect below */ }
+  setTimeout(connectEvents, 3000);
+}
+function desktopNotify(title, body) {
+  if (!('Notification' in window) || Notification.permission !== 'granted' || !document.hidden) return;
+  try { new Notification(title, { body, tag: title }); } catch { /* ignore */ }
+}
+function handleLiveEvent(ev) {
+  if (ev.type === 'approval_request') {
+    showApproval(ev);
+    desktopNotify(`${state.byId[ev.role]?.title || ev.role} needs your approval`, ev.summary || ev.tool);
+  } else if (ev.type === 'approval_done') closeApproval(ev.id);
+  else if (ev.type === 'alert') {
+    toast(`🔔 ${ev.title}`, Boolean(ev.urgent));
+    desktopNotify(ev.title, ev.message || '');
+  } else if (ev.type === 'automation_done') {
+    toast(`${ev.status === 'ok' ? '✓' : '✗'} ${ev.name} finished`, ev.status !== 'ok');
+    if (state.threads[ev.role]) loadThreads(ev.role).then(renderRoles);
+    if (!$('#autoView').hidden) openAutomations();
+  }
+  if (!$('#todayView').hidden && ['alert', 'automation_done', 'approval_request', 'approval_done'].includes(ev.type)) renderToday();
+  else if (['alert', 'approval_request', 'approval_done'].includes(ev.type)) api('/api/today').then(updateTodayBadge).catch(() => {});
+}
 
 // ------------------------------------------------------- shared memory
 const mem = { data: null, poll: null };
@@ -1161,7 +1487,10 @@ $('#backBtn2').addEventListener('click', () => selectRole(state.current));
   loadPendingApprovals().catch(() => {});
   api('/api/memory').then(d => { mem.data = d; updateMemoryBadge(d); }).catch(() => {});
   const saved = localStorage.getItem('crew.role');
-  selectRole(state.byId[saved] ? saved : 'chief-of-staff');
+  state.current = state.byId[saved] ? saved : 'chief-of-staff';
+  if (state.current) await loadThreads(state.current).catch(() => {});
+  connectEvents();
+  openToday(); // start on the overview
   setInterval(() => { if (!document.hidden) renderRoles(); }, 60000); // keep "5m ago" fresh
 })().catch(e => {
   document.body.innerHTML = `<p class="fatal">Could not start: ${esc(e.message)}</p>`;

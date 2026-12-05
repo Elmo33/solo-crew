@@ -39,6 +39,9 @@ const { testVercel } = require('./vercel-tools');
 const attachments = require('./attachments');
 const { Memory } = require('./memory');
 const { Capture, sdkModel, providerModel } = require('./capture');
+const { Usage } = require('./usage');
+const { Business, STAGES, KINDS } = require('./business');
+const { Automations, TEMPLATES } = require('./automations');
 
 const HOME = path.resolve((process.env.CREW_HOME || path.join(os.homedir(), '.solo-crew')).replace(/^~(?=$|[/\\])/, os.homedir()));
 const PORT = Number(process.env.CREW_PORT || 4747);
@@ -48,9 +51,32 @@ const brain = new Brain(HOME, path.join(ROOT, 'templates', 'company'));
 const seeded = brain.seed();
 const roles = loadRoles(path.join(ROOT, 'agents'));
 const config = new Config();
-const approvals = new Approvals();
+const approvals = new Approvals({ onEvent: ev => broadcast(ev) });
 const memory = new Memory(brain);
 const memoryCreated = memory.init(); // only creates missing files; never changes existing ones
+const usage = new Usage(config);
+const business = new Business(brain, memory);
+
+// ---- live events for every open window (approvals, alerts, automation runs)
+const listeners = new Set();
+function broadcast(ev) {
+  const line = `data: ${JSON.stringify(ev)}\n\n`;
+  for (const res of listeners) { if (!res.writableEnded) res.write(line); }
+}
+
+// ---- alerts: what specialists want you to see
+const alertsFile = path.join(config.dir, 'alerts.json');
+function loadAlerts() { try { return JSON.parse(fs.readFileSync(alertsFile, 'utf8')); } catch { return []; } }
+function saveAlerts(list) { fs.mkdirSync(config.dir, { recursive: true }); fs.writeFileSync(alertsFile, JSON.stringify(list.slice(-200), null, 2), { mode: 0o600 }); }
+function notify({ role, title, message = '', urgent = false }) {
+  const list = loadAlerts();
+  const a = { id: crypto.randomBytes(4).toString('hex'), at: new Date().toISOString(), role, title, message, urgent, read: false };
+  list.push(a);
+  saveAlerts(list);
+  broadcast({ type: 'alert', ...a });
+  return a;
+}
+
 
 // Engine: 'agent' (Claude Agent SDK: files, commands, integrations) is the
 // default for Claude. 'api' is the plain chat engine for other providers.
@@ -59,7 +85,7 @@ const ENGINE = (process.env.CREW_ENGINE || (providerKind === 'anthropic' ? 'agen
 let provider, crew;
 if (ENGINE === 'agent') {
   const { AgentCrew } = require('./engine-agent');
-  crew = new AgentCrew({ roles, brain, config, approvals, memory, model: process.env.CREW_MODEL || undefined });
+  crew = new AgentCrew({ roles, brain, config, approvals, memory, usage, model: process.env.CREW_MODEL || undefined });
   provider = {
     name: 'claude-agent', model: process.env.CREW_MODEL || 'Claude Code default', configured: true,
     auth: process.env.ANTHROPIC_API_KEY ? 'API key' : 'your Claude login (run `claude` → /login once)',
@@ -68,13 +94,15 @@ if (ENGINE === 'agent') {
   provider = createProvider({ ...process.env, CREW_PROVIDER: providerKind });
   crew = new Crew({ roles, brain, provider, memory });
 }
+crew.notify = notify;
 const capture = new Capture({
   memory,
-  model: ENGINE === 'agent' ? sdkModel() : providerModel(provider),
+  model: ENGINE === 'agent' ? sdkModel(undefined, cost => usage.record({ role: 'memory', kind: 'capture', cost })) : providerModel(provider),
   enabled: !/^(0|false|off|no)$/i.test(process.env.CREW_AUTO_CAPTURE || '') && provider.name !== 'mock',
   log: msg => console.log(msg),
 });
 const roleIds = () => Object.keys(roles);
+const automations = new Automations({ config, brain, crew, roles, log: msg => console.log(msg), onEvent: broadcast });
 
 // ---- one-time migration to shared memory (runs only when the founder clicks)
 const backfill = { running: false, done: 0, total: 0, added: 0, error: null, finishedAt: null };
@@ -366,6 +394,87 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // ---- live events (approvals, alerts, automation runs) for every open window
+    if (p === '/api/events' && req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+      res.write(': connected\n\n');
+      listeners.add(res);
+      const ping = setInterval(() => { if (!res.writableEnded) res.write(': ping\n\n'); }, 20000);
+      res.on('close', () => { clearInterval(ping); listeners.delete(res); });
+      return;
+    }
+
+    // ---- Today: everything that needs attention, in one call
+    if (p === '/api/today' && req.method === 'GET') {
+      const inbox = roleIds().flatMap(r => brain.read(`inbox/${r}.md`).split('\n').filter(l => /^\s*- \[ \]/.test(l))
+        .map(l => ({ role: r, text: l.replace(/^\s*- \[ \]\s*/, '') })));
+      const todayIso = new Date().toISOString().slice(0, 10);
+      return send(res, 200, {
+        usage: usage.summary(),
+        approvals: approvals.list(),
+        alerts: loadAlerts().filter(a => !a.read).reverse(),
+        due: business.due(),
+        pipeline: business.active().length,
+        inbox,
+        metrics: business.metrics(),
+        automations: automations.list(),
+        runs: automations.runs(12),
+        newFacts: memory.factEntries().filter(f => f.date === todayIso).slice(-12).reverse(),
+        decisions: brain.tail('decisions.md', 8).split('\n').filter(l => l.startsWith('- ')).reverse(),
+      });
+    }
+    if (p === '/api/alerts/read' && req.method === 'POST') {
+      const { ids } = await readBody(req);
+      saveAlerts(loadAlerts().map(a => (!ids || ids.includes(a.id) ? { ...a, read: true } : a)));
+      return send(res, 200, { ok: true });
+    }
+
+    // ---- settings: daily AI budget and model per specialist
+    if (p === '/api/settings') {
+      if (req.method === 'GET') return send(res, 200, { ...usage.settings(), engine: ENGINE });
+      if (req.method === 'PUT') return send(res, 200, usage.updateSettings(await readBody(req)));
+    }
+
+    // ---- metrics
+    if (p === '/api/metrics') {
+      if (req.method === 'GET') return send(res, 200, business.metrics());
+      if (req.method === 'POST') {
+        const b = await readBody(req);
+        return send(res, 200, business.recordMetric({ name: b.name, value: b.value, unit: b.unit, note: b.note, by: 'founder' }));
+      }
+    }
+    if ((m = p.match(/^\/api\/metrics\/([a-z0-9-]+)$/)) && req.method === 'DELETE') {
+      business.deleteMetric(m[1]);
+      return send(res, 200, { ok: true });
+    }
+
+    // ---- pipeline
+    if (p === '/api/pipeline') {
+      if (req.method === 'GET') return send(res, 200, { items: business.pipeline(), stages: STAGES, kinds: KINDS });
+      if (req.method === 'POST') return send(res, 200, business.upsert(await readBody(req), 'founder'));
+    }
+    if ((m = p.match(/^\/api\/pipeline\/([a-f0-9]+)$/)) && req.method === 'DELETE') {
+      business.removeFromPipeline(m[1]);
+      return send(res, 200, { ok: true });
+    }
+
+    // ---- automations
+    if (p === '/api/automations') {
+      if (req.method === 'GET') return send(res, 200, { items: automations.list(), templates: TEMPLATES, runs: automations.runs(40), engine: ENGINE });
+      if (req.method === 'POST') {
+        if (ENGINE !== 'agent') return send(res, 400, { error: 'Automations need the Claude engine.' });
+        return send(res, 200, automations.create(await readBody(req)));
+      }
+    }
+    if ((m = p.match(/^\/api\/automations\/([a-f0-9]+)$/))) {
+      if (req.method === 'PATCH') return send(res, 200, automations.update(m[1], await readBody(req)));
+      if (req.method === 'DELETE') { automations.remove(m[1]); return send(res, 200, { ok: true }); }
+    }
+    if ((m = p.match(/^\/api\/automations\/([a-f0-9]+)\/run$/)) && req.method === 'POST') {
+      automations.run(m[1], { manual: true }).catch(() => {});
+      return send(res, 202, { started: true });
+    }
+
     // ---- shared memory
     if (p === '/api/memory' && req.method === 'GET') {
       return send(res, 200, {
@@ -442,6 +551,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) {
+  if (!/^(0|false|off|no)$/i.test(process.env.CREW_AUTOMATIONS || '')) automations.start();
   server.listen(PORT, HOST, () => {
     console.log(`\n  solo-crew  →  http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
     console.log(`  engine     ${ENGINE === 'agent' ? `Claude Agent SDK (auth: ${provider.auth})` : `${provider.name} (${provider.model})`}${provider.configured ? '' : `  ⚠ set ${provider.missing} in .env`}`);
@@ -451,4 +561,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, crew, brain, roles, config, approvals, memory, capture, API_TOKEN };
+module.exports = { server, crew, brain, roles, config, approvals, memory, capture, usage, business, automations, notify, API_TOKEN };
