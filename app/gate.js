@@ -161,7 +161,19 @@ function decideInner(tool, input, ctx) {
     if (!folder) return { decision: 'deny', reason: `"${short(p, 80)}" is outside the folders linked to this role` };
     if (!writing) return { decision: 'allow' };
     if (ctx.consult) return { decision: 'deny', reason: 'consulted colleagues are read-only' };
-    if (!folder.write) return { decision: 'deny', reason: `this role has read-only access to ${folder.path}` };
+    if (!folder.write) {
+      const name = path.basename(folder.path) || folder.path;
+      const reason = `${folder.path} is read-only for this role. Ask the founder to switch it to "Can edit" on Integrations & access → Folders & commands`;
+      // Full autonomy keeps the founder's read-only choice: a hard block, no card.
+      if (ctx.fullAutonomy) return { decision: 'deny', reason };
+      // Otherwise one card turns the dead end into a fix (spec-folder-access-mode §3).
+      return {
+        decision: 'ask', risk: 'write', upgrade: { folder: folder.path }, reason,
+        summary: `Edit files in ${name}, but this folder is read-only for this specialist`,
+        detail: `${tool} ${p}`,
+        grantKey: `folder:${folder.path}`, grantLabel: 'Allow editing',
+      };
+    }
     return { decision: 'allow' }; // hands-off: a folder the founder made editable is edited without asking
   }
 

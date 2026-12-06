@@ -61,7 +61,15 @@ test('writes: free in editable folders and the workspace; denied in read-only fo
   const c = ctx();
   assert.strictEqual(decide('Edit', { file_path: path.join(c.repo, 'a.ts'), old_string: 'a', new_string: 'b' }, c).decision, 'allow');
   assert.strictEqual(decide('Write', { file_path: path.join(c.repo, 'package.json'), content: '{}' }, c).decision, 'allow');
-  assert.strictEqual(decide('Write', { file_path: path.join(c.ro, 'a.md'), content: '' }, c).decision, 'deny');
+  // read-only folder: a write offers "Allow editing" (autonomy off), or stays blocked (autonomy on)
+  const up = decide('Write', { file_path: path.join(c.ro, 'a.md'), content: '' }, c);
+  assert.strictEqual(up.decision, 'ask');
+  assert.deepStrictEqual(up.upgrade, { folder: c.ro });
+  assert.strictEqual(up.grantLabel, 'Allow editing');
+  const blocked = decide('Write', { file_path: path.join(c.ro, 'a.md'), content: '' }, { ...c, fullAutonomy: true });
+  assert.strictEqual(blocked.decision, 'deny');
+  assert.match(blocked.reason, /Can edit.*Integrations & access/);
+  assert.strictEqual(decide('Write', { file_path: path.join(c.ro, 'a.md'), content: '' }, { ...c, consult: true }).decision, 'deny');
   assert.strictEqual(decide('Write', { file_path: path.join(c.brainRoot, 'company.md'), content: '' }, c).decision, 'deny');
   assert.strictEqual(decide('Write', { file_path: path.join(c.workspace, 'draft.md'), content: '' }, c).decision, 'allow');
   assert.strictEqual(decide('Write', { file_path: path.join(c.brainRoot, 'files', 'legal', 'x.md'), content: '' }, c).decision, 'deny');

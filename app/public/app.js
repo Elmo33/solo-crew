@@ -1409,7 +1409,9 @@ async function renderToday() {
     .replace('</section>', d.inbox.length > TASKS_SHOWN ? `<div class="t-foot"><button class="link" data-more-tasks>Show all ${d.inbox.length}</button></div></section>` : '</section>');
 
   const u = d.usage;
-  const usageLine = `<p class="t-usage">AI usage: <b>${money(u.today)}</b> today${u.budget ? ` of ${money(u.budget)}` : ''} · ${money(u.month)} this month · <button class="link" data-open-settings>Budget and models</button></p><div id="settingsBox" hidden></div>`;
+  const bill = u.billing || {};
+  const billNote = bill.label ? ` · <span class="t-bill ${bill.mode === 'plan' ? '' : 'api'}" title="${bill.mode === 'plan' ? 'You run on your Claude login, so nothing is charged per call. The amounts are what the same usage would cost on the API, and they count toward your plan usage limits.' : 'These calls are charged to that account.'}">${esc(bill.label)}</span>` : '';
+  const usageLine = `<p class="t-usage">AI usage: <b>${money(u.today)}</b> today${u.budget ? ` of ${money(u.budget)}` : ''} · ${money(u.month)} this month${billNote} · <button class="link" data-open-settings>Budget and models</button></p><div id="settingsBox" hidden></div>`;
 
   // ---- folded sections
   const more = (key, title, count, body) => `<details class="t-more" data-more="${key}"${todayMoreOpen.has(key) ? ' open' : ''}><summary>${title}${count !== null && count !== undefined ? ` <span class="t-count">${count}</span>` : ''}</summary><div class="t-more-body">${body}</div></details>`;
@@ -1987,9 +1989,9 @@ function renderApproval() {
     ${a.detail ? `<pre class="detail">${esc(a.detail)}</pre>` : ''}
     <p class="muted small">Tool: <code>${esc(a.tool)}</code>. Only approve what you expected this specialist to do.</p>
     <div class="modal-actions">
-      <button class="ghost" data-decide="deny">Deny</button>
+      ${a.upgrade ? `<button class="ghost" data-decide="deny">Keep read-only</button><button class="primary" data-decide="always">Allow editing</button>` : `<button class="ghost" data-decide="deny">Deny</button>
       ${a.grantKey ? `<button class="ghost" data-decide="always" title="${esc(a.grantLabel)}">${esc(a.grantLabel)}</button>` : ''}
-      <button class="primary" data-decide="allow">Allow once</button>
+      <button class="primary" data-decide="allow">Allow once</button>`}
     </div></div>`;
   modal.hidden = false;
   modal.querySelector('[data-decide="deny"]').focus();
@@ -2167,14 +2169,38 @@ function autonomyCard() {
 
 function accessView(d) {
   const groups = groupedRoles();
-  return `${autonomyCard()}<p class="intro">Specialists work on their own: in folders set to edit they change files and run any command without asking. You are only asked before something could harm your computer outside the project (deleting or overwriting files elsewhere, system settings) or touch secrets. <code>.env</code> files, keys and credentials are always blocked.</p>
+  return `${autonomyCard()}<p class="intro">Each folder is <b>read-only</b> or <b>can edit</b> for each specialist. Specialists work on their own: in folders set to edit they change files and run any command without asking. You are only asked before something could harm your computer outside the project (deleting or overwriting files elsewhere, system settings) or touch secrets. <code>.env</code> files, keys and credentials are always blocked.</p>
     <div class="list">${Object.values(groups).flat().map(r => accessRow(r, d)).join('')}</div>`;
 }
+// ---- folder access mode (spec-folder-access-mode.md): always visible, chosen when linking
+const EDIT_BY_DEFAULT = new Set(['engineer', 'devops']);
+const folderName = p => String(p).split(/[\\/]/).filter(Boolean).pop() || p;
+function folderChip(folders) {
+  if (!folders.length) return '';
+  const edit = folders.filter(f => f.write).length, ro = folders.length - edit;
+  if (edit && ro) return `<span class="pill write">📁 ${edit} can edit</span><span class="pill">${ro} read-only</span>`;
+  const n = `📁 ${folders.length} folder${folders.length > 1 ? 's' : ''}`;
+  return edit ? `<span class="pill write">${n} · can edit</span>` : `<span class="pill">${n} · read-only</span>`;
+}
+function modeSwitch(i, write, p) {
+  return `<span class="seg" role="radiogroup" aria-label="Access to ${esc(p)}">
+    <button type="button" role="radio" aria-checked="${!write}" class="${write ? '' : 'on'}" data-mode="${i}|ro">Read-only</button>
+    <button type="button" role="radio" aria-checked="${write}" class="${write ? 'on write' : ''}" data-mode="${i}|edit">Can edit</button></span>`;
+}
+function linkChoice(r, l) {
+  return `<div class="link-choice" data-link-choice>
+    <div class="small">Link <code>${esc(l.path)}</code> to ${esc(r.title)} as…</div>
+    <label class="check"><input type="radio" name="mode-${r.id}" value="ro"${l.write ? '' : ' checked'}> <b>Read-only</b> <span class="muted small">Can read and search files. Can't change anything.</span></label>
+    <label class="check"><input type="radio" name="mode-${r.id}" value="edit"${l.write ? ' checked' : ''}> <b>Can edit</b> <span class="muted small">Can also change files and run commands there.</span></label>
+    <div class="form-actions"><button type="button" class="ghost" data-link-cancel>Cancel</button><button type="button" class="primary" data-link-confirm>Link folder</button></div>
+  </div>`;
+}
+
 function accessRow(r, d) {
   const a = d.access[r.id] || { folders: [], commands: false };
   const ints = d.integrations.filter(it => it.roles.includes(r.id));
   const summary = [
-    a.folders.length ? `<span class="pill">📁 ${a.folders.length} folder${a.folders.length > 1 ? 's' : ''}${a.folders.some(f => f.write) ? ', can edit' : ''}</span>` : '',
+    folderChip(a.folders),
     a.commands ? '<span class="pill write">⌨️ Commands</span>' : '',
     ...ints.map(i => `<span class="pill">${i.icon} ${esc(i.name)}</span>`),
   ].filter(Boolean).join('') || '<span class="muted small">Brain and web only</span>';
@@ -2185,9 +2211,9 @@ function accessRow(r, d) {
     <div class="access-body">
       <div class="sub-head">Folders</div>
       ${a.folders.map((f, i) => `<div class="folder-row"><code title="${esc(f.path)}">${esc(f.path)}</code>
-          <label class="check small"><input type="checkbox" data-write="${i}"${f.write ? ' checked' : ''}> Can edit</label>
+          ${modeSwitch(i, f.write, f.path)}
           <button class="link" data-unlink="${i}">Remove</button></div>`).join('') || '<div class="muted small">No folders linked.</div>'}
-      <div class="folder-add"><input type="text" placeholder="Full path, e.g. C:\\Users\\you\\code\\my-app or /home/you/my-app" data-newfolder aria-label="Folder path for ${esc(r.title)}"><button class="ghost" data-link>Link folder</button></div>
+      ${integ.linking?.role === r.id ? linkChoice(r, integ.linking) : `<div class="folder-add"><input type="text" placeholder="Full path, e.g. C:\\Users\\you\\code\\my-app or /home/you/my-app" data-newfolder aria-label="Folder path for ${esc(r.title)}"><button class="ghost" data-link>Link folder</button></div>`}
       <label class="check"><input type="checkbox" data-commands${a.commands ? ' checked' : ''}> Can run commands${state.config?.fullAutonomy ? '' : ' (risky ones ask you first)'}</label>
       <div class="sub-head">Services</div>
       <div class="small">${ints.length ? ints.map(i => `${i.icon} ${esc(i.name)}${i.readonly ? ' (read-only)' : ''}`).join(', ') : '<span class="muted">None.</span>'} <button class="link" data-goto="connections">Change in Connections</button></div>
@@ -2279,8 +2305,27 @@ $('#integrationsBody').addEventListener('click', async e => {
   if (t.matches('[data-link]')) {
     const v = row.querySelector('[data-newfolder]').value.trim();
     if (!v) { row.querySelector('[data-newfolder]').focus(); return; }
-    a.folders.push({ path: v, write: false });
-  } else if (t.dataset.unlink !== undefined) {
+    integ.linking = { role, path: v, write: EDIT_BY_DEFAULT.has(role) };
+    integ.open.add(role);
+    renderIntegrations();
+    $(`[data-role-access="${role}"] [data-link-choice] input:checked`)?.focus();
+    return;
+  }
+  if (t.matches('[data-link-cancel]')) { integ.linking = null; renderIntegrations(); return; }
+  if (t.matches('[data-link-confirm]')) {
+    const write = row.querySelector('[data-link-choice] input:checked')?.value === 'edit';
+    a.folders.push({ path: integ.linking.path, write });
+    integ.linking = null;
+    return saveAccess(role, a, row, `Linked ${folderName(a.folders.at(-1).path)} to ${state.byId[role].title} · ${write ? 'can edit' : 'read-only'}`);
+  }
+  if (t.dataset.mode) {
+    const [i, mode] = t.dataset.mode.split('|');
+    const f = a.folders[Number(i)];
+    if (!f || f.write === (mode === 'edit')) return;
+    f.write = mode === 'edit';
+    return saveAccess(role, a, row, `${folderName(f.path)} is now ${f.write ? 'can edit' : 'read-only'} for ${state.byId[role].title}`);
+  }
+  if (t.dataset.unlink !== undefined) {
     a.folders.splice(Number(t.dataset.unlink), 1);
   } else return;
   await saveAccess(role, a, row);
@@ -2305,18 +2350,22 @@ $('#integrationsBody').addEventListener('change', async e => {
   if (!row) return;
   const role = row.dataset.roleAccess;
   const a = structuredClone(integ.data.access[role]);
-  if (e.target.dataset.write !== undefined) a.folders[Number(e.target.dataset.write)].write = e.target.checked;
-  else if (e.target.matches('[data-commands]')) a.commands = e.target.checked;
+  if (e.target.matches('[data-commands]')) a.commands = e.target.checked;
   else return;
   await saveAccess(role, a, row);
 });
-$('#integrationsBody').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-newfolder]')) { e.preventDefault(); e.target.nextElementSibling.click(); } });
-async function saveAccess(role, a, row) {
+$('#integrationsBody').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.matches('[data-newfolder]')) { e.preventDefault(); e.target.nextElementSibling.click(); return; }
+  const choice = e.target.closest?.('[data-link-choice]');
+  if (choice && e.key === 'Enter') { e.preventDefault(); choice.querySelector('[data-link-confirm]').click(); }
+  if (choice && e.key === 'Escape') { e.preventDefault(); choice.querySelector('[data-link-cancel]').click(); }
+});
+async function saveAccess(role, a, row, message) {
   try {
     integ.data.access[role] = await api(`/api/access/${role}`, { method: 'PUT', body: JSON.stringify(a) });
     integ.open.add(role);
     renderIntegrations();
-    toast(`Saved access for ${state.byId[role].title}`);
+    toast(message || `Saved access for ${state.byId[role].title}`);
   } catch (err) {
     row.querySelector('.access-status').textContent = err.message;
   }

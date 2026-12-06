@@ -152,6 +152,15 @@ const captureModel = ENGINE === 'agent' ? sdkModel(undefined, cost => usage.reco
 // Echo's reviewer: one call, no tools. Tests can swap it (setEchoModel).
 let echoModel = ENGINE === 'agent' && provider.name !== 'mock' ? sdkModel(process.env.CREW_ECHO_MODEL || 'sonnet', cost => usage.record({ role: 'echo', kind: 'echo', cost })) : null;
 const roleIds = () => Object.keys(roles);
+// Who pays for AI calls. The Claude engine bills an API key when one is set
+// (it reaches the agents via ENV_KEEP), else the founder's Claude plan login,
+// where costs are only the SDK's estimate. Bedrock/Vertex and other providers bill their account.
+function billing() {
+  if (ENGINE !== 'agent') return { mode: 'api', label: `Billed to your ${provider.name} account` };
+  if (process.env.CLAUDE_CODE_USE_BEDROCK || process.env.CLAUDE_CODE_USE_VERTEX) return { mode: 'api', label: 'Billed to your cloud account' };
+  if (process.env.ANTHROPIC_API_KEY) return { mode: 'api', label: 'Billed to your API key' };
+  return { mode: 'plan', label: 'Estimate: covered by your Claude plan' };
+}
 
 // Open one project: its brain, memory, team, crew and automations. Nothing of
 // the previous project stays reachable (the crew, gate and memory tools only
@@ -707,7 +716,7 @@ const server = http.createServer(async (req, res) => {
         .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
       const todayIso = new Date().toISOString().slice(0, 10);
       return send(res, 200, {
-        usage: usage.summary(),
+        usage: { ...usage.summary(), billing: billing() },
         approvals: approvals.list(),
         alerts: loadAlerts().filter(a => !a.read && inProject(a)).reverse(),
         due: business.due(),

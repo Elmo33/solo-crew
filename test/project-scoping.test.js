@@ -36,6 +36,8 @@ test('a handoff and an alert in project A never show up in project B', async () 
   srv.notify({ role: 'legal', title: 'Law library updated' }); // app-wide, no project
   assert.strictEqual(await engineerBadge(), 1);
   let today = (await call('GET', '/api/today')).data;
+  assert.ok(['api', 'plan'].includes(today.usage.billing.mode), 'Today says who pays for AI calls');
+  assert.ok(today.usage.billing.label);
   assert.deepStrictEqual(today.inbox.map(i => i.text), ['Only for A']);
   assert.deepStrictEqual(today.alerts.map(x => x.title).sort(), ['A is on fire', 'Law library updated']);
 

@@ -227,7 +227,7 @@ class AgentCrew {
     const a = this.config.roleAccess(roleId);
     const ints = this.integrationsFor(roleId);
     const parts = [];
-    if (a.folders.length) parts.push(`folders: ${a.folders.map(f => `${f.path}${f.write ? ' (can edit)' : ' (read-only)'}`).join(', ')}`);
+    if (a.folders.length) parts.push(`folders: ${a.folders.map(f => `${f.path}${f.write ? ' (can edit)' : ' (read-only: ask the founder to switch it to Can edit on Integrations & access)'}`).join(', ')}`);
     if (a.commands) parts.push('can run commands (with approval)');
     if (ints.length) parts.push(`services: ${ints.map(i => `${i.id}${i.readonly ? ' (read-only)' : ''}${i.scope?.repos?.length ? ` [${i.scope.repos.join(', ')}]` : i.scope?.projectId ? ` [${i.scope.projectId}]` : ''}`).join(', ')}`);
     return parts.length ? parts.join('; ') : 'brain and web only';
@@ -286,6 +286,7 @@ class AgentCrew {
     });
 
     const approved = new Set(); // signatures the founder approved in this run
+    const keptReadOnly = new Set(); // folders the founder kept read-only in this run (one card per folder)
     const sig = (t, i) => t + '\u0000' + JSON.stringify(i ?? {});
 
     const gateHook = async (input, _toolUseId, { signal }) => {
@@ -301,6 +302,8 @@ class AgentCrew {
         if (label) record({ type: 'tool', role: roleId, label, consult: Boolean(consult) });
         return allow();
       }
+      // "Keep read-only" was already chosen for this folder in this run: don't ask again.
+      if (d.upgrade && keptReadOnly.has(d.upgrade.folder)) return deny(`Blocked by solo-crew: ${d.reason}`);
       if (d.decision === 'deny' || consult) {
         const reason = d.reason || 'not allowed during a consult';
         record({ type: 'blocked', role: roleId, label: label || t, reason });
@@ -309,7 +312,19 @@ class AgentCrew {
       // Automations wait up to 12 h for the founder; live chats 10 min.
       const answer = await this.approvals.request({ role: roleId, tool: t, request: d, emit, signal: abort.signal, unattended, ...(unattended ? { timeoutMs: 12 * 3600 * 1000 } : {}) });
       record({ type: 'approval', role: roleId, label: label || d.summary, summary: d.summary, decision: answer });
-      if (answer === 'deny') return deny('The founder declined this action. Do not retry it; continue without it or suggest an alternative.');
+      if (answer === 'deny') {
+        if (d.upgrade) { keptReadOnly.add(d.upgrade.folder); return deny(`The founder kept ${d.upgrade.folder} read-only. Don't edit files there; suggest the change instead.`); }
+        return deny('The founder declined this action. Do not retry it; continue without it or suggest an alternative.');
+      }
+      if (d.upgrade) {
+        // "Allow editing": the folder becomes Can edit for this role, from now on and in this run.
+        const cur = this.config.roleAccess(roleId);
+        this.config.setRoleAccess(roleId, { ...cur, folders: cur.folders.map(f => (f.path === d.upgrade.folder ? { ...f, write: true } : f)) });
+        for (const f of access.folders) if (f.path === d.upgrade.folder) f.write = true;
+        record({ type: 'tool', role: roleId, label: `Can now edit ${d.upgrade.folder}` });
+        approved.add(sig(t, i));
+        return allow('the founder allowed editing this folder');
+      }
       if (answer === 'always' && d.grantKey) {
         const [kind, ...rest] = d.grantKey.split(':');
         const value = rest.join(':');

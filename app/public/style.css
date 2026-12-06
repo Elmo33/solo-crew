@@ -444,6 +444,13 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--ink); flex
 .access-body { padding: 4px 14px 16px 60px; }
 .folder-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 6px 0; border-bottom: 1px dashed var(--line); }
 .folder-row code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 8px; overflow: hidden; flex: none; }
+.seg button { border: 0; border-radius: 0; background: transparent; color: var(--muted); padding: 3px 10px; font-size: 12.5px; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--line-strong); }
+.seg button.on { background: var(--raised); color: var(--ink); font-weight: 600; }
+.seg button.on.write { color: var(--attention); }
+.link-choice { display: grid; gap: 8px; padding: 10px 12px; margin: 8px 0; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--panel); }
+.link-choice .form-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .folder-add { display: flex; gap: 6px; margin: 10px 0; }
 .folder-add input { flex: 1; }
 .access-status { color: var(--danger); font-size: 13px; }
@@ -558,3 +565,5 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--ink); flex
 .inbox-list .inbox-text p { margin: 0 0 6px; }
 .inbox-list .inline-form { gap: 8px; }
 #inboxBtnCount { font-weight: 700; }
+.t-bill { color: var(--muted); border-bottom: 1px dotted var(--line-strong); cursor: help; }
+.t-bill.api { color: var(--attention); }
