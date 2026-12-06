@@ -728,6 +728,17 @@ const server = http.createServer(async (req, res) => {
       startLawPackUpdate({ only, all });
       return send(res, 202, lawPackSummary());
     }
+    // One alert: the founder marks it completed (handled) or disregarded (not relevant).
+    if ((m = p.match(/^\/api\/alerts\/([a-f0-9]{1,32})\/resolve$/)) && req.method === 'POST') {
+      const { outcome } = await readBody(req);
+      if (!['completed', 'disregarded'].includes(outcome)) return send(res, 400, { error: 'outcome must be completed or disregarded' });
+      const list = loadAlerts();
+      const a = list.find(x => x.id === m[1] && inProject(x));
+      if (!a) return send(res, 404, { error: 'alert not found' });
+      Object.assign(a, { read: true, outcome, resolvedAt: new Date().toISOString() });
+      saveAlerts(list);
+      return send(res, 200, { ok: true, outcome });
+    }
     if (p === '/api/alerts/read' && req.method === 'POST') {
       const { ids } = await readBody(req);
       saveAlerts(loadAlerts().map(a => ((ids ? ids.includes(a.id) : inProject(a)) ? { ...a, read: true } : a)));

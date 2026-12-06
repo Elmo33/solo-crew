@@ -1393,11 +1393,11 @@ async function renderToday() {
 
   const needRows = [
     ...d.approvals.map(a => row({ role: a.role, text: `${esc(a.summary || a.tool)}${a.unattended ? ' · automation' : ''}`, action: `<button class="ghost" data-approval="${esc(a.id)}">Review</button>`, cls: 'urgent' })),
-    ...d.alerts.map(a => row({ role: a.role, text: `${a.urgent ? '🔴 ' : ''}${esc(a.title)}`, full: a.message ? esc(a.message) : '', meta: ago(a.at) })),
+    ...d.alerts.map(a => row({ role: a.role, text: `${a.urgent ? '🔴 ' : ''}${esc(a.title)}`, full: a.message ? esc(a.message) : '', meta: ago(a.at),
+      action: `<button class="ghost" data-resolve-alert="${esc(a.id)}" data-outcome="completed" title="I handled this">✓ Completed</button><button class="ghost" data-resolve-alert="${esc(a.id)}" data-outcome="disregarded" title="Not relevant, hide it">Disregard</button>` })),
     ...d.due.map(i => row({ text: `📅 ${esc(i.name)}${i.next ? ` · ${esc(i.next)}` : ''}`, meta: `due ${esc(i.followUp)}` })),
   ];
-  const needBlock = block('Needs you', need, needRows, 'Nothing right now.')
-    .replace('</section>', d.alerts.length ? '<div class="t-foot"><button class="link" data-read-alerts>Mark alerts read</button></div></section>' : '</section>');
+  const needBlock = block('Needs you', need, needRows, 'Nothing right now.');
 
   const taskRows = d.inbox.map((t, i) => row({
     role: t.role, text: esc(t.text),
@@ -1484,7 +1484,12 @@ $('#todayBody').addEventListener('click', async e => {
   if (t.matches('[data-more-tasks]')) { t.closest('.t-block').classList.add('show-all'); t.parentElement.remove(); return; }
   if (t.dataset.openInbox) return openInbox(t.dataset.openInbox);
   if (t.dataset.approval) { const a = state.today.approvals.find(x => x.id === t.dataset.approval); if (a) showApproval(a); return; }
-  if (t.matches('[data-read-alerts]')) { await api('/api/alerts/read', { method: 'POST', body: JSON.stringify({}) }); return renderToday(); }
+  if (t.dataset.resolveAlert) {
+    t.closest('.t-row').querySelectorAll('button').forEach(b => { b.disabled = true; });
+    try { await api(`/api/alerts/${t.dataset.resolveAlert}/resolve`, { method: 'POST', body: JSON.stringify({ outcome: t.dataset.outcome }) }); }
+    catch (err) { toast(err.message, true); }
+    return renderToday();
+  }
   if (t.matches('[data-goto-auto]')) return openAutomations();
   if (t.dataset.openBrainDoc) return openBrain(t.dataset.openBrainDoc);
   if (t.dataset.openThread) { const [role, thread] = t.dataset.openThread.split('|'); await loadThreads(role); return openChat(role, thread); }

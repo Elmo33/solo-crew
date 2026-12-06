@@ -47,7 +47,15 @@ test('a handoff and an alert in project A never show up in project B', async () 
   assert.deepStrictEqual(today.alerts.map(x => x.title), ['Law library updated']);
   assert.doesNotMatch(srv.brain.read('inbox/engineer.md'), /Only for A/);
 
-  // "Mark all read" in B leaves A's alert unread
+  // Completed / Disregard on one alert; another project's alert can't be resolved from here
+  const law = today.alerts[0];
+  assert.strictEqual((await call('POST', `/api/alerts/${law.id}/resolve`, { outcome: 'maybe' })).status, 400);
+  assert.strictEqual((await call('POST', `/api/alerts/${law.id}/resolve`, { outcome: 'disregarded' })).data.outcome, 'disregarded');
+  assert.strictEqual((await call('GET', '/api/today')).data.alerts.length, 0);
+  const aAlert = JSON.parse(fs.readFileSync(path.join(process.env.CREW_CONFIG_DIR, 'alerts.json'), 'utf8')).find(x => x.title === 'A is on fire');
+  assert.strictEqual((await call('POST', `/api/alerts/${aAlert.id}/resolve`, { outcome: 'completed' })).status, 404);
+
+  // "Mark all read" (API) in B leaves A's alert unread
   await call('POST', '/api/alerts/read', {});
   assert.strictEqual((await call('GET', '/api/today')).data.alerts.length, 0);
 
