@@ -422,7 +422,13 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/projects' && req.method === 'POST') {
       const { name, folders = [] } = await readBody(req);
       if (!String(name || '').trim()) return send(res, 400, { error: 'name is required' });
-      const clean = (Array.isArray(folders) ? folders : []).filter(f => String(f).trim()).map(f => validateFolder(String(f), config.dir, HOME));
+      // A folder belongs to one project only (same rule as PATCH; QA E12b).
+      const clean = (Array.isArray(folders) ? folders : []).filter(f => String(f).trim()).map(f => {
+        const v = validateFolder(String(f), config.dir, HOME);
+        const owner = projects.matchFolder(v);
+        if (owner.kind === 'exact') throw new Error(`That folder already belongs to ${owner.project.name}.`);
+        return v;
+      });
       const created = projects.create({ name: String(name).trim(), folders: clean });
       return send(res, 200, { ...projectsPayload(), created: created.id });
     }
