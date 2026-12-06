@@ -2648,9 +2648,9 @@ function renderTwin() {
     </div>
     ${twin.setup ? '' : `
     <div class="form-card">
-      <div class="twin-h-row"><h3>Learned style</h3><span class="muted small">${style ? `updated ${esc(relTime(style.at))} ago · v${style.version}` : `not learned yet · learns every ${d.style.every} of your messages (${d.style.seen} so far)`}</span>
+      <div class="twin-h-row"><h3>Learned style</h3><span class="muted small">${style ? `updated ${esc(ago(style.at))} · v${style.version}` : `not learned yet`} · ${twinLearnsLine(d)}</span>
         <span class="grow"></span><button class="link" data-learned>View changes ›</button></div>
-      ${style ? `<div class="twin-style small">${style.profile.split('\n').map(l => `<div>${esc(l)}</div>`).join('')}</div>` : ''}
+      ${style ? twinLearnedHtml(style.sections) : ''}
       <div class="inline-form"><button class="ghost" data-learn-now${d.modelAvailable ? '' : ' disabled'}>Learn from my messages now</button>
         <label class="check small"><input type="checkbox" data-twin-paused${d.paused ? ' checked' : ''}> Pause learning</label></div>
     </div>
@@ -2789,6 +2789,13 @@ $('#twinBody').addEventListener('click', async e => {
   } catch (err) { toast(err.message, true); }
 });
 
+// What Twin learned, in three parts. Samples are your own words, shown as typed.
+function twinLearnedHtml(sec) {
+  if (!sec) return '';
+  const part = (title, items) => items.length ? `<div class="twin-sec"><b class="small">${title}</b><ul>${items.join('')}</ul></div>` : '';
+  return `<div class="twin-style small">${part('Voice', sec.voice.map(v => `<li>${esc(v)}</li>`))}${part('Priorities', sec.priorities.map(p => `<li>${esc(p.text)}${p.n ? ` <span class="muted" title="How often this came up in your corrections and messages">(${p.n})</span>` : ''}</li>`))}${part('In your words', sec.samples.map(t => `<li class="twin-sample">“${esc(t)}”</li>`))}</div>`;
+}
+const twinLearnsLine = d => `learns after every ${d.style.every} of your messages (${d.style.seen} so far) or ${d.style.correctionsEvery || 5} corrections (${d.style.corrections || 0} so far)`;
 // ---- "What Twin learned": style versions with +/− diffs, undo, redo, pause
 function openTwinLearned() {
   const panel = $('#twinPanel');
@@ -2799,13 +2806,13 @@ function openTwinLearned() {
   const lines = (arr, cls, sign) => (arr || []).map(l => `<div class="${cls}">${sign} ${esc(l.replace(/^[-*]\s+/, ''))}</div>`).join('');
   panel.innerHTML = `<div class="files-head"><b>What ${esc(name)} learned</b><button class="ghost" data-close-learned aria-label="Close">✕</button></div>
     <div class="files-list twin-versions">${versions.length ? versions.map(v => `<div class="twin-version${v.undone ? ' undone' : ''}">
-      <div class="small"><b>v${v.version}</b> · ${esc(relTime(v.at))}${v.basedOn ? ` · from ${v.basedOn} of your messages` : ''}${v.version === current ? ' <span class="pill safe">current</span>' : ''}</div>
+      <div class="small"><b>v${v.version}</b> · ${esc(ago(v.at))}${v.basedOn ? ` · ${v.basedOn} of your messages` : ''}${v.signals ? ` · ${v.signals} correction${v.signals === 1 ? '' : 's'}` : ''}${v.version === current ? ' <span class="pill safe">current</span>' : ''}</div>
       ${lines(v.changes?.added, 'add', '+')}${lines(v.changes?.removed, 'del', '−')}
       ${!(v.changes?.added?.length || v.changes?.removed?.length) ? '<div class="muted small">No changes</div>' : ''}
       <div class="inline-form">${v.undone ? `<button class="ghost" data-redo="${v.version}">Redo v${v.version}</button>`
         : v.version === current ? `<button class="ghost" data-undo="${v.version}">Undo v${v.version}</button>`
         : `<button class="ghost" data-back="${v.version}">Go back to v${v.version}</button>`}</div>
-    </div>`).join('') : `<p class="muted small">Nothing learned yet. ${esc(name)} learns from every ${d.style.every} messages you send.</p>`}
+    </div>`).join('') : `<p class="muted small">Nothing learned yet. ${esc(name)} ${twinLearnsLine(d)}.</p>`}
     <label class="check small"><input type="checkbox" data-learned-pause${d.paused ? ' checked' : ''}> Pause learning (your rules still apply)</label></div>`;
   panel.hidden = false;
 }

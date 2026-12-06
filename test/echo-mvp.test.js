@@ -79,7 +79,7 @@ test('style profile: versioned, undoable, private-filtered, never touches the ru
   store.savePersonality({ description: 'x', rules: ['Rule A'] });
   const v1 = store.saveStyle({ profile: '- hates clutter\n- wants IDE-like flows', basedOn: 20 });
   const v2 = store.saveStyle({ profile: '- hates clutter\n- swears when tired\n- talks about his salary', basedOn: 40 });
-  assert.deepStrictEqual(v2.changes, { added: ['- swears when tired'], removed: ['- wants IDE-like flows'] });
+  assert.deepStrictEqual(v2.changes, { added: ['Voice: swears when tired'], removed: ['Voice: wants IDE-like flows'] });
   assert.strictEqual(v2.dropped, 1);
   assert.doesNotMatch(store.style().profile, /salary/);
   store.undoStyle(v2.version);

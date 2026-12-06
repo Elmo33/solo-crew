@@ -189,6 +189,7 @@ function openProject(p) {
   echo = ENGINE === 'agent' ? Echo.forProject({
     dataRoot: HOME, projectId: p.id, check: t => memory.check(t), model: echoModel, brain, roles: roleIds, log: decisionLog,
     onEvent: ev => broadcast(ev), notify: a => notify({ ...a, project: p.id }),
+    alerts: () => loadAlerts().filter(a => a.project === p.id), // Completed / Disregard outcomes teach Twin (L2)
   }) : null;
   crew.echo = echo;
   capture = new Capture({
@@ -568,7 +569,9 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/approvals' && req.method === 'GET') return send(res, 200, approvals.list());
     if ((m = p.match(/^\/api\/approvals\/([A-Za-z0-9_-]+)$/)) && req.method === 'POST') {
       const { decision } = await readBody(req);
-      return send(res, approvals.answer(m[1], decision) ? 200 : 404, { ok: true });
+      const answered = approvals.answer(m[1], decision);
+      if (answered) { try { echo?.noteCorrection(); } catch { /* best effort */ } } // a manual decision teaches Twin (L2)
+      return send(res, answered ? 200 : 404, { ok: true });
     }
     if (p === '/api/roles' && req.method === 'GET') return send(res, 200, roleList());
 
@@ -746,6 +749,7 @@ const server = http.createServer(async (req, res) => {
       if (!a) return send(res, 404, { error: 'alert not found' });
       Object.assign(a, { read: true, outcome, resolvedAt: new Date().toISOString() });
       saveAlerts(list);
+      try { echo?.noteCorrection(); } catch { /* best effort */ }
       return send(res, 200, { ok: true, outcome });
     }
     if (p === '/api/alerts/read' && req.method === 'POST') {

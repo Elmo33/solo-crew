@@ -619,3 +619,6 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--ink); flex
 .twin-version .del { color: var(--muted); text-decoration: line-through; }
 .twin-version.undone > *:not(.inline-form) { text-decoration: line-through; opacity: .6; }
 .twin-link { margin-top: 14px; }
+.twin-sec { margin: 6px 0; }
+.twin-sec ul { margin: 2px 0 0; padding-left: 18px; }
+.twin-sample { font-style: italic; }

@@ -3,7 +3,8 @@
 //
 //   <dataRoot>/echo/<projectId>/settings.json      on/off, per-role overrides, notify
 //   <dataRoot>/echo/<projectId>/personality.json   Saba's description + rules (only he edits)
-//   <dataRoot>/echo/<projectId>/style.jsonl        auto style profile, one version per line
+//   <dataRoot>/echo/<projectId>/learned/           what Twin learned, one file per version (learned.js)
+//   <dataRoot>/echo/<projectId>/style.jsonl        Phase 1 flat profile; imported into learned/ once
 //   <dataRoot>/echo/<projectId>/log.jsonl          every verdict (author: echo)
 //   <dataRoot>/echo/<projectId>/resolved.jsonl     Needs-you items Saba closed
 //   (approvals.jsonl / disagree.jsonl belong to decision-log.js, Phase 0)
@@ -12,11 +13,13 @@ const path = require('path');
 const crypto = require('crypto');
 const { ECHO_NAME } = require('../decision-log');
 const { FORCED_OFF_ROLES } = require('./classify');
+const { LearnedStore } = require('./learned');
 
 const MAX_DESC = 4000;
 const MAX_RULE = 300;
 const MAX_RULES = 30;
-const STYLE_EVERY = 20; // refresh the style profile after this many new founder messages
+const STYLE_EVERY = 20; // refresh what Twin learned after this many new founder messages…
+const CORRECTIONS_EVERY = 5; // …or this many corrections (disagree, Not needed, alert outcomes, manual approvals)
 
 const clean = (s, n) => String(s ?? '').replace(/\r/g, '').trim().slice(0, n);
 const id = () => crypto.randomBytes(6).toString('base64url');
@@ -29,6 +32,7 @@ class EchoStore {
     this.projectId = projectId;
     this.dir = path.join(path.resolve(dataRoot), 'echo', projectId);
     this.check = check;
+    this.learned = new LearnedStore({ dir: this.dir, check: t => this.private(t), legacy: () => this.legacyStyle() });
   }
 
   file(name) { return path.join(this.dir, name); }
@@ -58,7 +62,10 @@ class EchoStore {
   // ------------------------------------------------------------ settings
   settings() {
     const s = this.readJson('settings.json', {});
-    return { enabled: s.enabled === true, roles: s.roles || {}, notify: s.notify === true, paused: s.paused === true, seen: Number(s.seen) || 0 };
+    return {
+      enabled: s.enabled === true, roles: s.roles || {}, notify: s.notify === true,
+      paused: this.learned.paused() || s.paused === true, seen: Number(s.seen) || 0, corrections: Number(s.corrections) || 0,
+    };
   }
   updateSettings({ enabled, roles, notify, paused } = {}) {
     const s = this.settings();
@@ -67,14 +74,15 @@ class EchoStore {
     }
     if (enabled !== undefined) s.enabled = Boolean(enabled);
     if (notify !== undefined) s.notify = Boolean(notify);
-    if (paused !== undefined) s.paused = Boolean(paused);
+    if (paused !== undefined) { this.learned.setPaused(paused); delete s.paused; }
     if (roles && typeof roles === 'object') {
       for (const [r, v] of Object.entries(roles)) {
         if (!/^[a-z0-9-]{1,40}$/.test(r)) continue;
         if (v === null) delete s.roles[r]; else s.roles[r] = Boolean(v);
       }
     }
-    this.writeJson('settings.json', s);
+    const raw = this.readJson('settings.json', {});
+    this.writeJson('settings.json', { ...raw, enabled: s.enabled, notify: s.notify, roles: s.roles, paused: undefined });
     return this.settings();
   }
   // Global switch, then the per-role override; legal and security never.
@@ -123,54 +131,39 @@ class EchoStore {
     return this.filterPersonality({ description: desc.join('\n').replace(/\n{3,}/g, '\n\n'), rules });
   }
 
-  // -------------------------------------------------------- style profile
-  // Versions are append-only. Undo/redo append markers; the last marker for a
-  // version wins. current() skips undone ones.
-  styleVersions() {
+  // ------------------------------------------- what Twin learned (L0)
+  // learned/ holds the versions (learned.js). The "style" names stay for the API.
+  legacyStyle() {
     const all = this.lines('style.jsonl');
     const undone = new Set();
     for (const m of all) { if (m.undo) undone.add(m.undo); else if (m.redo) undone.delete(m.redo); }
     return all.filter(v => !v.undo && !v.redo).map(v => ({ ...v, undone: undone.has(v.version) }));
   }
-  style() { return this.styleVersions().filter(v => !v.undone).at(-1) || null; }
-  saveStyle({ profile, basedOn }) {
-    const lines = String(profile || '').replace(/\r/g, '').split('\n').map(l => l.trimEnd()).filter(l => l.trim());
-    const kept = lines.filter(l => !this.private(l)).slice(0, 40);
-    const prev = this.style();
-    const before = new Set((prev?.profile || '').split('\n'));
-    const after = new Set(kept);
-    const changes = {
-      added: kept.filter(l => !before.has(l)),
-      removed: [...before].filter(l => l && !after.has(l)),
-    };
-    const version = (this.styleVersions().at(-1)?.version || 0) + 1;
-    return this.append('style.jsonl', {
-      version, at: new Date().toISOString(), profile: kept.join('\n'), basedOn: Number(basedOn) || 0,
-      dropped: lines.length - kept.length, changes, by: 'echo',
-    });
+  styleVersions() { return this.learned.versions(); }
+  style() { return this.learned.current(); }
+  // profile: { voice, priorities, samples } or a flat "- line" list (all Voice)
+  saveStyle({ profile, basedOn, signals, meta }) {
+    const p = typeof profile === 'string' ? require('./learned').parseProfile(profile) : profile;
+    return this.learned.save(p, { basedOn, signals, meta, rules: this.personality().rules });
   }
-  undoStyle(version) {
-    const v = this.styleVersions().find(x => x.version === Number(version));
-    if (!v) throw new Error('unknown style version');
-    if (v.undone) return this.style();
-    this.append('style.jsonl', { undo: v.version, at: new Date().toISOString(), by: 'founder' });
-    return this.style();
-  }
-  redoStyle(version) {
-    const v = this.styleVersions().find(x => x.version === Number(version));
-    if (!v) throw new Error('unknown style version');
-    if (!v.undone) return this.style();
-    this.append('style.jsonl', { redo: v.version, at: new Date().toISOString(), by: 'founder' });
-    return this.style();
-  }
+  undoStyle(version) { return this.learned.undo(version); }
+  redoStyle(version) { return this.learned.redo(version); }
   // Counts founder messages; true when a style refresh is due.
   noteFounderMessage() {
     const s = this.readJson('settings.json', {});
     s.seen = (Number(s.seen) || 0) + 1;
     this.writeJson('settings.json', s);
-    return s.seen >= STYLE_EVERY;
+    return this.learningDue(s);
   }
-  resetSeen() { const s = this.readJson('settings.json', {}); s.seen = 0; this.writeJson('settings.json', s); }
+  // Counts corrections; true when a refresh is due.
+  noteCorrection() {
+    const s = this.readJson('settings.json', {});
+    s.corrections = (Number(s.corrections) || 0) + 1;
+    this.writeJson('settings.json', s);
+    return this.learningDue(s);
+  }
+  learningDue(s = this.readJson('settings.json', {})) { return (Number(s.seen) || 0) >= STYLE_EVERY || (Number(s.corrections) || 0) >= CORRECTIONS_EVERY; }
+  resetSeen() { const s = this.readJson('settings.json', {}); s.seen = 0; s.corrections = 0; this.writeJson('settings.json', s); }
 
   // ------------------------------------------------------- verdicts + log
   // author is always 'echo'; written by the app, never by an agent.
@@ -205,4 +198,4 @@ class EchoStore {
   }
 }
 
-module.exports = { EchoStore, STYLE_EVERY };
+module.exports = { EchoStore, STYLE_EVERY, CORRECTIONS_EVERY };
