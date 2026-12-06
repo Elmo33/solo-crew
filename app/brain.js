@@ -132,11 +132,52 @@ class Brain {
     return thread === 'main' ? `conversations/${role}.json` : `conversations/${role}/${thread}.json`;
   }
   loadConversation(role, thread = 'main') {
-    try { return JSON.parse(this.read(this.convPath(role, thread), '{"messages":[]}')); }
-    catch { return { messages: [] }; }
+    const rel = this.convPath(role, thread);
+    const raw = this.read(rel, '');
+    if (!raw) return { messages: [] };
+    try {
+      const convo = JSON.parse(raw);
+      if (!Array.isArray(convo.messages)) convo.messages = [];
+      return convo;
+    } catch {
+      // Never let the next save overwrite an unreadable chat: keep a copy.
+      try {
+        const stamp = Math.floor(fs.statSync(this.resolve(rel)).mtimeMs);
+        const bak = this.resolve(`conversations/corrupt/${role}-${thread}-${stamp}.json`);
+        if (!fs.existsSync(bak)) { fs.mkdirSync(path.dirname(bak), { recursive: true }); fs.writeFileSync(bak, raw); }
+      } catch { /* best effort */ }
+      return { messages: [], corrupt: true };
+    }
   }
   saveConversation(role, convo, thread = 'main') {
     this.write(this.convPath(role, thread), JSON.stringify(convo, null, 2));
+  }
+  // Save the founder's message the moment it is sent (pending: true), so a
+  // chat is never empty, and never hidden from the list, while a long run
+  // works, and the message survives a restart. Returns the message id.
+  startTurn(role, thread, msg) {
+    const convo = this.loadConversation(role, thread);
+    const ts = new Date().toISOString();
+    const id = `u-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    convo.messages.push({ ...msg, role: 'user', id, pending: true, ts });
+    convo.updated = ts;
+    this.saveConversation(role, convo, thread);
+    return id;
+  }
+  // Settle a started turn: the user message drops `pending` (plus userPatch,
+  // e.g. { stopped: true }), then `add` is appended. Re-reads the file first,
+  // so writes made during the run are kept. If `id` is gone (or not given),
+  // `fallbackUser` is appended in its place. Returns false if `id` was gone.
+  finishTurn(role, thread, id, { userPatch = {}, add = [], patch = {}, fallbackUser = null } = {}) {
+    const convo = this.loadConversation(role, thread);
+    const ts = new Date().toISOString();
+    const i = id ? convo.messages.findIndex(m => m.id === id) : -1;
+    if (i >= 0) { const { pending, ...rest } = convo.messages[i]; convo.messages[i] = { ...rest, ...userPatch }; } // eslint-disable-line no-unused-vars
+    else if (fallbackUser) convo.messages.push({ ...fallbackUser, role: 'user', ...userPatch, ts });
+    for (const m of add) convo.messages.push({ ...m, ts });
+    Object.assign(convo, patch, { updated: ts });
+    this.saveConversation(role, convo, thread);
+    return i >= 0;
   }
   threadExists(role, thread) {
     return fs.existsSync(this.resolve(this.convPath(role, thread)));
@@ -146,11 +187,13 @@ class Brain {
     const add = (id, convo, file) => {
       const msgs = convo.messages || [];
       const firstUser = msgs.find(m => m.role === 'user' && !m.via);
-      const title = convo.title || (id === 'consults' ? 'Questions from colleagues'
-        : firstUser ? titleFrom(firstUser.text) : id === 'main' ? 'First chat' : 'New chat');
+      const title = convo.corrupt ? 'Unreadable chat (a copy is in conversations/corrupt)'
+        : convo.title || (id === 'consults' ? 'Questions from colleagues'
+          : firstUser ? titleFrom(firstUser.text) : id === 'main' ? 'First chat' : 'New chat');
       let updated = convo.updated || msgs.at(-1)?.ts || convo.created;
       if (!updated) { try { updated = fs.statSync(file).mtime.toISOString(); } catch { updated = new Date(0).toISOString(); } }
-      out.push({ id, title, updated, created: convo.created || msgs[0]?.ts || updated, messages: msgs.length });
+      out.push({ id, title, updated, created: convo.created || msgs[0]?.ts || updated, messages: convo.corrupt ? 1 : msgs.length,
+        ...(convo.routeKey ? { routeKey: convo.routeKey } : {}) });
     };
     const mainFile = this.resolve(this.convPath(role, 'main'));
     if (fs.existsSync(mainFile)) add('main', this.loadConversation(role, 'main'), mainFile);
@@ -164,10 +207,13 @@ class Brain {
     }
     return out.sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
   }
-  createThread(role, title = '') {
+  // routeKey: set when a hand-off created the chat, so "Open X's chat" on the
+  // hand-off card opens this exact chat.
+  createThread(role, title = '', { routeKey = '' } = {}) {
     const id = `c-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
     const now = new Date().toISOString();
-    this.saveConversation(role, { title: String(title).slice(0, 80), created: now, updated: now, messages: [] }, id);
+    const key = String(routeKey || '').replace(/[^a-z0-9-]/gi, '').slice(0, 40);
+    this.saveConversation(role, { title: String(title).slice(0, 80), created: now, updated: now, messages: [], ...(key ? { routeKey: key } : {}) }, id);
     return id;
   }
   renameThread(role, thread, title) {
@@ -175,13 +221,47 @@ class Brain {
     convo.title = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 80);
     this.saveConversation(role, convo, thread);
   }
-  // Moves a chat to conversations/archive/ (never deletes).
+  // Moves a chat to conversations/archive/<role>/<id>.json (never deletes),
+  // so it can be restored. Returns the archive id (usually the chat id).
   archiveThread(role, thread) {
-    const convo = this.loadConversation(role, thread);
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    if (convo.messages?.length) this.write(`conversations/archive/${role}-${thread}-${stamp}.json`, JSON.stringify(convo, null, 2));
     const full = this.resolve(this.convPath(role, thread));
-    if (fs.existsSync(full)) fs.unlinkSync(full);
+    if (!fs.existsSync(full)) return null;
+    const convo = this.loadConversation(role, thread);
+    let id = thread;
+    if (fs.existsSync(this.resolve(`conversations/archive/${role}/${id}.json`))) id = `a-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+    this.write(`conversations/archive/${role}/${id}.json`, JSON.stringify({ ...convo, originalId: thread, archivedAt: new Date().toISOString() }, null, 2));
+    fs.unlinkSync(full);
+    return id;
+  }
+  listArchived(role) {
+    if (!/^[a-z-]+$/.test(role)) throw new Error('invalid role');
+    const dir = this.resolve(`conversations/archive/${role}`);
+    if (!fs.existsSync(dir)) return [];
+    const out = [];
+    for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.json'))) {
+      const id = f.slice(0, -5);
+      if (!/^[a-z0-9-]{1,40}$/.test(id)) continue;
+      let convo;
+      try { convo = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { continue; }
+      const msgs = convo.messages || [];
+      const firstUser = msgs.find(m => m.role === 'user' && !m.via);
+      out.push({ id, title: convo.title || (firstUser ? titleFrom(firstUser.text) : 'New chat'), archivedAt: convo.archivedAt || null, messages: msgs.length });
+    }
+    return out.sort((a, b) => String(b.archivedAt).localeCompare(String(a.archivedAt)));
+  }
+  // Puts an archived chat back. Keeps its old id unless that is taken now.
+  // Returns the live chat id, or null if there is no such archived chat.
+  restoreThread(role, id) {
+    if (!/^[a-z-]+$/.test(role) || !/^[a-z0-9-]{1,40}$/.test(id)) throw new Error('invalid chat id');
+    const rel = `conversations/archive/${role}/${id}.json`;
+    const src = this.resolve(rel);
+    if (!fs.existsSync(src)) return null;
+    const { originalId, archivedAt, ...convo } = JSON.parse(fs.readFileSync(src, 'utf8')); // eslint-disable-line no-unused-vars
+    let target = originalId && /^[a-z0-9-]{1,40}$/.test(originalId) ? originalId : id;
+    if (this.threadExists(role, target)) target = id !== target && !this.threadExists(role, id) ? id : `c-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+    this.saveConversation(role, convo, target);
+    fs.unlinkSync(src);
+    return target;
   }
   // All messages of a role across its chats (oldest chat first), for backfill.
   allMessages(role, { includeConsults = false } = {}) {

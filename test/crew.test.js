@@ -337,7 +337,7 @@ test('official OpenAI API gets max_completion_tokens', async () => {
   assert.ok(body.max_completion_tokens && !body.max_tokens);
 });
 
-test('aborting a chat stops the loop and saves nothing', async () => {
+test('aborting a chat stops the loop, keeps the message as stopped and saves no reply', async () => {
   const b = freshBrain();
   const ac = new AbortController();
   const p = { name: 'p', model: 'p', start: () => ({}), addToolResults() {},
@@ -347,6 +347,7 @@ test('aborting a chat stops the loop and saves nothing', async () => {
     } };
   const crew = new Crew({ roles, brain: b, provider: p });
   await assert.rejects(crew.chat('qa', 'go', () => {}, ac.signal));
-  assert.strictEqual(b.loadConversation('qa').messages.length, 0);
+  const msgs = b.loadConversation('qa').messages;
+  assert.deepStrictEqual(msgs.map(m => [m.role, m.text, Boolean(m.stopped), Boolean(m.pending)]), [['user', 'go', true, false]]);
   assert.ok(!crew.busy.has('qa'));
 });

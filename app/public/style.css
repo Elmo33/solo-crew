@@ -133,6 +133,16 @@ a { color: var(--link); }
 .thread.new { color: var(--muted); font-weight: 500; }
 .thread.new:hover, .thread.new.active { color: var(--text); }
 .thread.more, .thread.consults .t-title { color: var(--muted); }
+/* One-click archive: icon appears on hover/focus, over the time stamp. */
+.thread-row { position: relative; display: flex; align-items: center; }
+.thread-archive { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 24px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: var(--panel); color: var(--muted); opacity: 0; pointer-events: none; cursor: pointer; }
+.thread-row:hover .thread-archive, .thread-row:focus-within .thread-archive { opacity: 1; pointer-events: auto; }
+.thread-archive:hover, .thread-archive:focus-visible { color: var(--text); background: var(--line); }
+.thread-row:hover .t-time, .thread-row:focus-within .t-time { visibility: hidden; }
+.thread-row.archived .thread { cursor: default; color: var(--muted); padding-right: 64px; }
+.thread-row.archived .thread:hover { background: none; }
+.thread-restore { position: absolute; right: 8px; font-size: 12px; }
+@media (hover: none) { .thread-archive { opacity: 1; pointer-events: auto; background: none; } .thread .t-time { visibility: hidden; } }
 .icon-only { padding: 6px 9px; }
 
 /* --------------------------------------------------------------- main */

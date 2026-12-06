@@ -579,8 +579,12 @@ class Crew {
     this.busy.add(key);
     const events = [];
     const record = ev => { if (ev.type === 'route') ev = { ...ev, request: String(userText || '').slice(0, 4000) }; if (ev.type !== 'thinking') events.push(ev); emit(ev); };
+    const userMsg = { text: userText, ...(attachments.length ? { attachments } : {}) };
+    let userMsgId = null;
     try {
       const convo = this.brain.loadConversation(roleId, threadId);
+      // Saved now so the chat is never empty (and hidden) while it works.
+      userMsgId = this.brain.startTurn(roleId, threadId, userMsg);
       const history = convo.messages.slice(-this.historyLimit).map(m => ({ role: m.role, text: m.text }));
       // Some APIs reject a history starting with an assistant turn.
       while (history.length && history[0].role !== 'user') history.shift();
@@ -593,13 +597,14 @@ class Crew {
 
       const text = await this.loop({ roleId, history, consult: null, record, depth: 0, signal });
 
-      // Re-read before saving: this role may have been consulted meanwhile.
-      this.appendToConversation(roleId, [
-        { role: 'user', text: userText, ...(attachments.length ? { attachments } : {}) },
-        { role: 'assistant', text, events },
-      ], threadId);
+      // finishTurn re-reads before saving: this role may have been consulted meanwhile.
+      this.brain.finishTurn(roleId, threadId, userMsgId, { fallbackUser: userMsg, add: [{ role: 'assistant', text, events }] });
       emit({ type: 'done', text, events });
       return text;
+    } catch (e) {
+      const userPatch = signal?.aborted ? { stopped: true } : { stopped: true, error: String(e.message || e).slice(0, 300) };
+      try { this.brain.finishTurn(roleId, threadId, userMsgId, { userPatch, fallbackUser: userMsg }); } catch { /* the chat may have been archived */ }
+      throw e;
     } finally {
       this.busy.delete(key);
     }

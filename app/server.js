@@ -560,19 +560,30 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/roles' && req.method === 'GET') return send(res, 200, roleList());
 
     // ---- chats (several per specialist)
+    // A chat that is working right now is listed even before it has messages.
+    const threadsOf = role => brain.listThreads(role).map(t => (crew.busy?.has(`${role}/${t.id}`) ? { ...t, busy: true } : t));
     if ((m = p.match(/^\/api\/threads\/([a-z-]+)$/))) {
       if (!roles[m[1]]) return send(res, 404, { error: 'unknown role' });
-      if (req.method === 'GET') return send(res, 200, brain.listThreads(m[1]));
+      if (req.method === 'GET') return send(res, 200, threadsOf(m[1]));
       if (req.method === 'POST') {
-        const { title = '' } = await readBody(req);
-        const id = brain.createThread(m[1], title);
-        return send(res, 200, brain.listThreads(m[1]).find(t => t.id === id));
+        const { title = '', routeKey = '' } = await readBody(req);
+        const id = brain.createThread(m[1], title, { routeKey });
+        return send(res, 200, threadsOf(m[1]).find(t => t.id === id));
       }
+    }
+    if ((m = p.match(/^\/api\/threads\/([a-z-]+)\/archived$/)) && req.method === 'GET') {
+      if (!roles[m[1]]) return send(res, 404, { error: 'unknown role' });
+      return send(res, 200, brain.listArchived(m[1]));
+    }
+    if ((m = p.match(/^\/api\/threads\/([a-z-]+)\/archived\/([a-z0-9-]{1,40})\/restore$/)) && req.method === 'POST') {
+      if (!roles[m[1]]) return send(res, 404, { error: 'unknown role' });
+      const id = brain.restoreThread(m[1], m[2]);
+      return id ? send(res, 200, { id }) : send(res, 404, { error: 'archived chat not found' });
     }
     if ((m = p.match(/^\/api\/threads\/([a-z-]+)\/([a-z0-9-]{1,40})$/))) {
       if (!roles[m[1]]) return send(res, 404, { error: 'unknown role' });
       if (!brain.threadExists(m[1], m[2])) return send(res, 404, { error: 'chat not found' });
-      if (req.method === 'GET') return send(res, 200, brain.loadConversation(m[1], m[2]));
+      if (req.method === 'GET') return send(res, 200, { ...brain.loadConversation(m[1], m[2]), busy: Boolean(crew.busy?.has(`${m[1]}/${m[2]}`)) });
       if (req.method === 'PATCH') {
         const { title } = await readBody(req);
         brain.renameThread(m[1], m[2], title);
@@ -580,8 +591,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method === 'DELETE') {
         if (crew.busy.has(`${m[1]}/${m[2]}`)) return send(res, 409, { error: 'that chat is still working; stop it first' });
-        brain.archiveThread(m[1], m[2]);
-        return send(res, 200, { ok: true });
+        return send(res, 200, { ok: true, archived: brain.archiveThread(m[1], m[2]) });
       }
     }
     // older clients

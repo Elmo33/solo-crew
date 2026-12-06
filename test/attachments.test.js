@@ -130,7 +130,7 @@ test('several chats per specialist: create, chat, rename, list, archive', async 
   await fetch(`${base}/api/threads/content/${a.id}`, { method: 'DELETE', headers: H() });
   list = await (await fetch(`${base}/api/threads/content`, { headers: H() })).json();
   assert.ok(!list.some(t => t.id === a.id));
-  assert.ok(fs.readdirSync(brain.resolve('conversations/archive')).some(f => f.startsWith(`content-${a.id}-`)), 'archived, not deleted');
+  assert.ok(fs.existsSync(brain.resolve(`conversations/archive/content/${a.id}.json`)), 'archived, not deleted');
   r = await chat('content', { text: 'hello', thread: a.id });
   assert.strictEqual(r.status, 404);
   r = await chat('content', { text: 'hello', thread: '../legal' });

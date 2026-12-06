@@ -439,20 +439,28 @@ class AgentCrew {
     // to wind down; it finishes in the background and its result is discarded.
     const stopped = new Promise((_, reject) => abort.signal.addEventListener('abort', () => reject(new Error('Stopped.')), { once: true }));
     stopped.catch(() => {});
+    const userMsg = { text: userText, ...whoSent({ kind: opts.kind || 'chat' }), ...(attachments.length ? { attachments } : {}) };
+    let userMsgId = null;
+    let settled = false; // the reply is saved; a later stop (e.g. during Echo's review) must not mark the message unanswered
     try {
+      // Saved now, not when the reply arrives: a long run must not leave an
+      // empty chat that drops out of the list (or is lost on a restart).
+      // The prompt sees only the messages from before this one.
+      const before = this.brain.loadConversation(roleId, threadId);
+      userMsgId = this.brain.startTurn(roleId, threadId, userMsg);
       // Let a previously stopped run finish shutting down first (same session).
       const previous = this.winding.get(key);
       if (previous) await Promise.race([previous, new Promise(r => setTimeout(r, 5000)), stopped]);
-      const work = this.turn(roleId, userText, emit, attachments, abort, threadId, opts)
+      const work = this.turn(roleId, userText, emit, attachments, abort, threadId, { ...opts, userMsgId, before })
+        .then(text => { settled = true; return text; })
         .then(text => this.echoReview({ roleId, threadId, userText, text, emit, abort, kind: opts.kind || 'chat' }));
       this.winding.set(key, work.then(() => {}, () => {}));
       return await Promise.race([work, stopped]);
     } catch (e) {
-      if (abort.signal.aborted) {
-        // Keep what the founder wrote: the next message often corrects it.
-        this.appendToConversation(roleId, [{ role: 'user', text: userText, stopped: true, ...(attachments.length ? { attachments } : {}) }], {}, threadId);
-        throw new Error('Stopped.');
-      }
+      // Keep what the founder wrote: the next message often corrects it.
+      const userPatch = abort.signal.aborted ? { stopped: true } : { stopped: true, error: String(e.message || e).slice(0, 300) };
+      if (!settled) { try { this.brain.finishTurn(roleId, threadId, userMsgId, { userPatch, fallbackUser: userMsg }); } catch { /* the chat may have been archived */ } }
+      if (abort.signal.aborted) throw new Error('Stopped.');
       throw e;
     } finally {
       signal?.removeEventListener('abort', onAbort);
@@ -504,14 +512,14 @@ class AgentCrew {
   // author: 'echo' for Echo's revision request. Otherwise a 'chat' turn came from
   // the founder's chat endpoint, so the message is tagged from: 'founder' here,
   // server-side (Echo's style profile learns only from those).
-  async turn(roleId, userText, emit, attachments, abort, threadId = 'main', { fresh = false, kind = 'chat', author = null } = {}) {
+  async turn(roleId, userText, emit, attachments, abort, threadId = 'main', { fresh = false, kind = 'chat', author = null, userMsgId = null, before = null } = {}) {
     const events = [];
     const record = ev => { if (ev.type === 'route') ev = { ...ev, request: String(userText || '').slice(0, 4000) }; if (!abort.signal.aborted) { events.push(ev); emit(ev); } };
-    const convo = this.brain.loadConversation(roleId, threadId);
-    // Messages the founder stopped before you answered (newest last), so a
-    // follow-up like "actually, not X" makes sense.
+    const convo = before || this.brain.loadConversation(roleId, threadId);
+    // Messages the founder sent that got no reply (stopped, failed, or cut off
+    // by a restart while pending), newest last, so a follow-up makes sense.
     const unanswered = [];
-    for (let i = convo.messages.length - 1; i >= 0 && convo.messages[i].stopped; i--) unanswered.unshift(convo.messages[i].text);
+    for (let i = convo.messages.length - 1; i >= 0 && convo.messages[i].role === 'user' && (convo.messages[i].stopped || convo.messages[i].pending); i--) unanswered.unshift(convo.messages[i].text);
     const preface = unanswered.length
       ? `(Earlier message${unanswered.length > 1 ? 's' : ''} the founder sent but stopped before you replied:)\n${unanswered.map(t => `> ${t.replace(/\n/g, '\n> ')}`).join('\n')}\n\n(Their new message:)\n`
       : '';
@@ -530,16 +538,23 @@ class AgentCrew {
       result.cost = result.costTotal;
     }
     if (abort.signal.aborted) throw new Error('Stopped.');
-    const who = author ? { author } : kind === 'chat' ? { from: 'founder' } : {};
-    this.appendToConversation(roleId, [
-      { role: 'user', text: userText, ...who, ...(attachments.length ? { attachments } : {}) },
-      { role: 'assistant', text: result.text, events, ...(result.cost ? { cost: Math.round(result.cost * 10000) / 10000 } : {}) },
-    ], fresh ? {} : { sessionId: result.sessionId, costTotal: result.costTotal }, threadId);
+    const who = whoSent({ kind, author });
+    this.brain.finishTurn(roleId, threadId, userMsgId, {
+      fallbackUser: { text: userText, ...who, ...(attachments.length ? { attachments } : {}) },
+      add: [{ role: 'assistant', text: result.text, events, ...(result.cost ? { cost: Math.round(result.cost * 10000) / 10000 } : {}) }],
+      patch: fresh ? {} : { sessionId: result.sessionId, costTotal: result.costTotal },
+    });
     this.usage?.record({ role: roleId, thread: threadId, kind, cost: result.cost, model: this.modelFor(roleId) || null });
     if (who.from === 'founder') { try { this.echo?.noteFounderMessage(); } catch { /* best effort */ } }
     emit({ type: 'done', text: result.text, events, cost: result.cost || 0, ...(author ? { author } : {}) });
     return result.text;
   }
+}
+
+// Who wrote a user message, set by the server (never from the text):
+// founder chat turns are from: 'founder'; Echo's revision request is author: 'echo'.
+function whoSent({ kind = 'chat', author = null } = {}) {
+  return author ? { author } : kind === 'chat' ? { from: 'founder' } : {};
 }
 
 function friendlyError(code) {

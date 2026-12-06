@@ -47,20 +47,33 @@ const relTime = iso => {
   return s < 60 ? 'now' : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : s < 604800 ? `${Math.floor(s / 86400)}d` : new Date(iso).toLocaleDateString();
 };
 
+const archivedChats = {};     // role -> [{ id, title, archivedAt }]
+const openArchived = new Set(); // roles whose "Archived" section is expanded
+const ARCHIVE_ICON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2 3.5h12v2.5H2zM3 6v6.5h10V6M6.5 8.5h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/></svg>';
 function threadsHtml(r) {
-  const list = (state.threads[r.id] || []).filter(t => t.messages || t.id === state.thread);
+  const isBusy = t => t.busy || state.sending.has(keyOf(r.id, t.id));
+  const list = (state.threads[r.id] || []).filter(t => t.messages || isBusy(t) || t.id === state.thread);
   const limit = showAll.has(r.id) ? Infinity : 6;
   const isNew = state.current === r.id && !state.thread;
+  const arch = archivedChats[r.id] || [];
   return `<div class="threads" role="group" aria-label="${esc(r.title)} chats">
     <button class="thread new${isNew ? ' active' : ''}" data-new-chat="${r.id}">＋ New chat</button>
     ${list.slice(0, limit).map(t => {
       const active = state.current === r.id && state.thread === t.id;
-      return `<button class="thread${active ? ' active' : ''}${t.id === 'consults' ? ' consults' : ''}" data-thread="${r.id}|${t.id}" title="${esc(t.title)}"${active ? ' aria-current="page"' : ''}>
-        <span class="t-title">${t.id === 'consults' ? '💬 ' : ''}${esc(t.title)}</span>
-        ${state.sending.has(keyOf(r.id, t.id)) ? '<span class="dot busy"></span>' : `<span class="t-time">${relTime(t.updated)}</span>`}
-      </button>`;
+      return `<div class="thread-row">
+        <button class="thread${active ? ' active' : ''}${t.id === 'consults' ? ' consults' : ''}" data-thread="${r.id}|${t.id}" title="${esc(t.title)}"${active ? ' aria-current="page"' : ''}>
+          <span class="t-title">${t.id === 'consults' ? '💬 ' : ''}${esc(t.title)}</span>
+          ${isBusy(t) ? '<span class="dot busy"></span>' : `<span class="t-time">${relTime(t.updated)}</span>`}
+        </button>
+        ${isBusy(t) || t.id === 'consults' ? '' : `<button class="thread-archive" data-archive-thread="${r.id}|${t.id}" title="Archive chat" aria-label="Archive chat: ${esc(t.title)}">${ARCHIVE_ICON}</button>`}
+      </div>`;
     }).join('')}
     ${list.length > limit ? `<button class="thread more" data-show-all="${r.id}">Show all ${list.length} chats</button>` : ''}
+    ${arch.length ? `<button class="thread more" data-toggle-archived="${r.id}" aria-expanded="${openArchived.has(r.id)}">${openArchived.has(r.id) ? '▾' : '▸'} Archived (${arch.length})</button>` : ''}
+    ${arch.length && openArchived.has(r.id) ? arch.map(t => `<div class="thread-row archived">
+        <span class="thread" title="${esc(t.title)}"><span class="t-title">${esc(t.title)}</span></span>
+        <button class="link small thread-restore" data-restore-thread="${r.id}|${t.id}">Restore</button>
+      </div>`).join('') : ''}
   </div>`;
 }
 
@@ -87,8 +100,27 @@ function renderRoles() {
 }
 
 async function loadThreads(role) {
-  state.threads[role] = await api(`/api/threads/${role}`);
-  return state.threads[role];
+  const [list, arch] = await Promise.all([api(`/api/threads/${role}`), api(`/api/threads/${role}/archived`).catch(() => [])]);
+  state.threads[role] = list;
+  archivedChats[role] = arch;
+  return list;
+}
+async function archiveChat(role, id) {
+  if (state.sending.has(keyOf(role, id))) return toast('Stop the reply first');
+  let res;
+  try { res = await api(`/api/threads/${role}/${id}`, { method: 'DELETE' }); } catch (e) { return toast(e.message, true); }
+  const list = await loadThreads(role);
+  if (state.current === role && state.thread === id) {
+    const next = list.find(t => t.messages && t.id !== 'consults');
+    await openChat(role, next ? next.id : null);
+  } else renderRoles();
+  if (res.archived) actionToast('Chat archived', [{ label: 'Undo', act: 'restoreChat', role, id: res.archived }]);
+}
+async function restoreChat(role, archivedId) {
+  let res;
+  try { res = await api(`/api/threads/${role}/archived/${archivedId}/restore`, { method: 'POST' }); } catch (e) { return toast(e.message, true); }
+  await loadThreads(role);
+  return openChat(role, res.id);
 }
 function saveExpanded() { localStorage.setItem('crew.expanded', JSON.stringify([...expanded])); }
 
@@ -106,6 +138,12 @@ $('#roles').addEventListener('click', async e => {
   if (ib) { e.stopPropagation(); return openInbox(ib.dataset.inbox); }
   const nc = e.target.closest('[data-new-chat]');
   if (nc) return openChat(nc.dataset.newChat, null);
+  const ar = e.target.closest('[data-archive-thread]');
+  if (ar) { e.stopPropagation(); const [role, id] = ar.dataset.archiveThread.split('|'); return archiveChat(role, id); }
+  const rs = e.target.closest('[data-restore-thread]');
+  if (rs) { const [role, id] = rs.dataset.restoreThread.split('|'); return restoreChat(role, id); }
+  const ta = e.target.closest('[data-toggle-archived]');
+  if (ta) { const role = ta.dataset.toggleArchived; if (!openArchived.delete(role)) openArchived.add(role); return renderRoles(); }
   const th = e.target.closest('[data-thread]');
   if (th) { const [role, id] = th.dataset.thread.split('|'); return openChat(role, id); }
   const more = e.target.closest('[data-show-all]');
@@ -164,12 +202,26 @@ async function openChat(role, thread) {
   renderTray();
   $('#filesPanel').hidden = true;
   const box = $('#messages');
-  const convo = thread ? await api(`/api/threads/${role}/${thread}`).catch(() => ({ messages: [] })) : { messages: [] };
+  let notFound = false;
+  const convo = thread ? await api(`/api/threads/${role}/${thread}`).catch(e => { notFound = /not found/i.test(e.message); return { messages: [] }; }) : { messages: [] };
   if (state.current !== role || state.thread !== thread) return;
   box.innerHTML = '';
+  if (notFound) {
+    // Say so instead of quietly showing a different chat.
+    if (localStorage.getItem(`crew.thread.${role}`) === thread) localStorage.removeItem(`crew.thread.${role}`);
+    $('#roleTitle').textContent = 'Chat not found';
+    $('#renameChatBtn').hidden = true;
+    $('#archiveChatBtn').hidden = true;
+    box.innerHTML = `<div class="empty"><div class="head-avatar">${r.icon}</div><h2>Chat not found</h2>
+      <p class="muted">This ${esc(r.title)} chat isn't in this project. It may have been archived (see Archived under ${esc(r.title)} in the sidebar) or belong to another project.</p>
+      <p><button class="ghost" data-new-chat="${r.id}">Start a new chat</button></p></div>`;
+    box.querySelector('[data-new-chat]').onclick = () => openChat(role, null);
+    return updateComposer();
+  }
   if (!convo.messages.length) box.innerHTML = emptyState(r, !thread);
-  for (const m of convo.messages) box.appendChild(messageEl(m));
-  if (state.sending.has(curKey())) box.appendChild(pendingEl(curKey()));
+  const live = state.sending.has(curKey()) || convo.busy;
+  for (const m of convo.messages) box.appendChild(messageEl(m.pending && !live ? { ...m, interrupted: true } : m));
+  if (live) box.appendChild(pendingEl(curKey()));
   scrollDown(true);
   updateComposer();
   $('#input').focus();
@@ -271,6 +323,10 @@ function routeHtml(ev) {
   }
   return `<div class="route-card"><div>💬 ${namesOf(on)} could weigh in. ${why}</div><div class="inline-form">${btn('opinions', `Get ${on.length > 1 ? 'their opinions' : 'their opinion'}`, 'primary')}</div></div>`;
 }
+// Same rule as titleFrom() in brain.js.
+const titleOf = text => { const t = String(text || '').replace(/\s+/g, ' ').trim(); return !t ? 'New chat' : t.length > 48 ? t.slice(0, 47).replace(/\s+\S*$/, '') + '…' : t; };
+// Stable id of a hand-off, stored on the chat it creates.
+const routeKeyOf = ev => { let h = 5381; for (const c of `${ev.from}|${(ev.roles || [])[0]}|${ev.brief || ''}|${ev.request || ''}`) h = ((h * 33) ^ c.charCodeAt(0)) >>> 0; return 'r-' + h.toString(36); };
 async function runRoute(ev, kind) {
   const on = ev.roles.filter(id => state.byId[id]);
   const from = state.byId[ev.from];
@@ -282,16 +338,19 @@ async function runRoute(ev, kind) {
     } catch (e) { return toast(e.message, true); }
     return runRoute({ ...ev, missing: [], roles: ev.roles }, ev.action);
   }
+  const text = `${(ev.request || '').trim() || ev.brief}${ev.brief && ev.request ? `\n\n---\n_From ${from?.title || ev.from}:_ ${ev.brief}` : ''}`;
   if (kind === 'open') {
+    // The chat this hand-off created, not whichever chat happens to be first.
+    // (Older hand-offs have no routeKey: match the title instead.)
     const list = await loadThreads(on[0]);
-    return openChat(on[0], list.find(t => t.messages && t.id !== 'consults')?.id ?? null);
+    const mine = list.find(t => t.routeKey === routeKeyOf(ev)) || list.find(t => t.title === titleOf(text));
+    return openChat(on[0], (mine || list.find(t => (t.messages || t.busy) && t.id !== 'consults'))?.id ?? null);
   }
   if (kind === 'transfer') {
     const to = on[0];
     if (!to) return;
-    const text = `${(ev.request || '').trim() || ev.brief}${ev.brief && ev.request ? `\n\n---\n_From ${from?.title || ev.from}:_ ${ev.brief}` : ''}`;
     await openChat(to, null);
-    return send(text);
+    return send(text, { routeKey: routeKeyOf(ev) });
   }
   const mentions = on.map(id => `@${id}`).join(' ');
   if (state.current !== ev.from) await selectRole(ev.from);
@@ -325,7 +384,9 @@ function messageEl(m) {
     el.innerHTML = `<div class="via-note">${from.icon} Consulted by <b>${esc(from.title)}</b></div><div class="bubble md">${md(m.text.replace(/^\*\*[^*]+ asked:\*\*\s*/, ''))}</div>`;
   } else if (m.role === 'user') {
     el.innerHTML = messageFilesHtml(m.attachments) + (m.text ? `<div class="bubble">${esc(m.text).replace(/\n/g, '<br>')}</div>` : '')
-      + (m.stopped ? '<div class="stopped-note">Stopped before a reply. The next message includes it.</div>' : '');
+      + (m.error ? `<div class="stopped-note">No reply (${esc(m.error)}). The next message includes it.</div>`
+        : m.stopped ? '<div class="stopped-note">Stopped before a reply. The next message includes it.</div>'
+        : m.interrupted ? '<div class="stopped-note">Interrupted before a reply (solo-crew restarted). The next message includes it.</div>' : '');
     if (m.attachments?.length) queueMicrotask(() => hydrateThumbs(el));
   } else {
     const r = state.byId[state.current];
@@ -375,7 +436,7 @@ function updateComposer() {
   $('#sendBtn').classList.toggle('stop', busy);
 }
 
-async function send(text) {
+async function send(text, { routeKey = '' } = {}) {
   const roleId = state.current;
   const tray = trays[roleId] || [];
   const files = tray.filter(f => f.status === 'ready').map(f => ({ name: f.name, path: f.path, size: f.size, type: f.type, private: Boolean(f.private) }));
@@ -383,7 +444,7 @@ async function send(text) {
   if (tray.some(f => f.status === 'uploading')) { toast('Wait for the files to finish uploading'); return; }
   // A new chat is only created when its first message is sent.
   if (!state.thread) {
-    const t = await api(`/api/threads/${roleId}`, { method: 'POST', body: JSON.stringify({}) });
+    const t = await api(`/api/threads/${roleId}`, { method: 'POST', body: JSON.stringify(routeKey ? { routeKey } : {}) });
     state.thread = t.id;
     localStorage.setItem(`crew.thread.${roleId}`, t.id);
     (state.threads[roleId] ||= []).unshift({ ...t, title: text.trim() ? text.trim().slice(0, 48) : 'New chat', messages: 1 });
@@ -530,15 +591,8 @@ $('#renameChatBtn').addEventListener('click', async () => {
   $('#roleTitle').textContent = title.trim();
   renderRoles();
 });
-$('#archiveChatBtn').addEventListener('click', async () => {
-  if (state.sending.has(curKey())) return toast('Stop the reply first');
-  if (!confirm('Archive this chat? It disappears from the list but is kept in the brain folder (conversations/archive). What the team learned from it stays in shared memory.')) return;
-  await api(`/api/threads/${state.current}/${state.thread}`, { method: 'DELETE' });
-  const list = await loadThreads(state.current);
-  const next = list.find(t => t.messages && t.id !== 'consults');
-  toast('Chat archived');
-  openChat(state.current, next ? next.id : null);
-});
+// One click, no confirm: the toast has Undo and the sidebar has "Archived".
+$('#archiveChatBtn').addEventListener('click', () => archiveChat(state.current, state.thread));
 
 // -------------------------------------------------------------- brain
 function showView(v) {
@@ -673,6 +727,7 @@ function reloadApp() { localStorage.removeItem('crew.role'); location.reload(); 
 const TOAST_ACTIONS = {
   rename: a => renameProject(a.id),
   undo: a => undoNewProject(a.id, a.prev),
+  restoreChat: a => restoreChat(a.role, a.id),
 };
 function actionToast(text, actions = []) {
   const el = document.createElement('div');
