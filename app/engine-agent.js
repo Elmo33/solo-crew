@@ -443,7 +443,8 @@ class AgentCrew {
       // Let a previously stopped run finish shutting down first (same session).
       const previous = this.winding.get(key);
       if (previous) await Promise.race([previous, new Promise(r => setTimeout(r, 5000)), stopped]);
-      const work = this.turn(roleId, userText, emit, attachments, abort, threadId, opts);
+      const work = this.turn(roleId, userText, emit, attachments, abort, threadId, opts)
+        .then(text => this.echoReview({ roleId, threadId, userText, text, emit, abort, kind: opts.kind || 'chat' }));
       this.winding.set(key, work.then(() => {}, () => {}));
       return await Promise.race([work, stopped]);
     } catch (e) {
@@ -460,6 +461,38 @@ class AgentCrew {
     }
   }
 
+  // Echo (the founder's reviewer) looks at the final reply of a founder chat
+  // turn, if it's on for this role. "changes" runs ONE more turn with Echo's
+  // feedback (author: 'echo', never the founder). Echo failing never breaks
+  // the chat. Automations aren't reviewed (spec: not in the MVP).
+  async echoReview({ roleId, threadId, userText, text, emit, abort, kind }) {
+    if (!this.echo || kind !== 'chat' || !this.echo.enabledFor(roleId)) return text;
+    let final = text;
+    try {
+      await this.echo.afterReply({
+        role: roleId, thread: threadId, userText, reply: text, emit,
+        annotate: v => this.annotateLastReply(roleId, threadId, v),
+        revise: async prompt => {
+          if (abort.signal.aborted) throw new Error('Stopped.');
+          final = await this.turn(roleId, prompt, emit, [], abort, threadId, { author: 'echo' });
+          return final;
+        },
+      });
+    } catch (e) {
+      if (abort.signal.aborted) throw e;
+      emit({ type: 'echo_error', role: roleId, error: e.message });
+    }
+    return final;
+  }
+
+  annotateLastReply(roleId, threadId, v) {
+    const convo = this.brain.loadConversation(roleId, threadId);
+    const last = convo.messages.findLast(m => m.role === 'assistant');
+    if (!last) return;
+    last.echo = { id: v.id, verdict: v.verdict, reason: v.reason, rule: v.rule, forced: v.forced, round: v.round };
+    this.brain.saveConversation(roleId, convo, threadId);
+  }
+
   // Explicit stop (Stop button), independent of the browser connection.
   stop(roleId, threadId = 'main') {
     const c = this.controllers.get(`${roleId}/${threadId}`);
@@ -468,7 +501,10 @@ class AgentCrew {
     return true;
   }
 
-  async turn(roleId, userText, emit, attachments, abort, threadId = 'main', { fresh = false, kind = 'chat' } = {}) {
+  // author: 'echo' for Echo's revision request. Otherwise a 'chat' turn came from
+  // the founder's chat endpoint, so the message is tagged from: 'founder' here,
+  // server-side (Echo's style profile learns only from those).
+  async turn(roleId, userText, emit, attachments, abort, threadId = 'main', { fresh = false, kind = 'chat', author = null } = {}) {
     const events = [];
     const record = ev => { if (ev.type === 'route') ev = { ...ev, request: String(userText || '').slice(0, 4000) }; if (!abort.signal.aborted) { events.push(ev); emit(ev); } };
     const convo = this.brain.loadConversation(roleId, threadId);
@@ -489,17 +525,19 @@ class AgentCrew {
       if (abort.signal.aborted || !convo.sessionId || !/session|resume|conversation/i.test(e.message)) throw e;
       // The saved session is gone (e.g. Claude Code data cleared): start a new
       // one with a short recap so the specialist keeps the thread.
-      const recap = convo.messages.slice(-8).map(m => `${m.role === 'user' ? 'Founder' : 'You'}: ${m.text.slice(0, 600)}`).join('\n\n');
+      const recap = convo.messages.slice(-8).map(m => `${m.role === 'user' ? (m.author === 'echo' ? 'Echo (reviewer, not the founder)' : 'Founder') : 'You'}: ${m.text.slice(0, 600)}`).join('\n\n');
       result = await this.run({ roleId, prompt: `(Earlier in this chat:)\n${recap}\n\n(New message:)\n${userText}${promptNote(this.brain, attachments)}`, record, emit, abort });
       result.cost = result.costTotal;
     }
     if (abort.signal.aborted) throw new Error('Stopped.');
+    const who = author ? { author } : kind === 'chat' ? { from: 'founder' } : {};
     this.appendToConversation(roleId, [
-      { role: 'user', text: userText, ...(attachments.length ? { attachments } : {}) },
+      { role: 'user', text: userText, ...who, ...(attachments.length ? { attachments } : {}) },
       { role: 'assistant', text: result.text, events, ...(result.cost ? { cost: Math.round(result.cost * 10000) / 10000 } : {}) },
     ], fresh ? {} : { sessionId: result.sessionId, costTotal: result.costTotal }, threadId);
     this.usage?.record({ role: roleId, thread: threadId, kind, cost: result.cost, model: this.modelFor(roleId) || null });
-    emit({ type: 'done', text: result.text, events, cost: result.cost || 0 });
+    if (who.from === 'founder') { try { this.echo?.noteFounderMessage(); } catch { /* best effort */ } }
+    emit({ type: 'done', text: result.text, events, cost: result.cost || 0, ...(author ? { author } : {}) });
     return result.text;
   }
 }

@@ -97,6 +97,9 @@ const roles = {}; // the live team, filled by team.apply() in openProject()
 // Everything below belongs to the active project and is rebuilt on a switch.
 let project, pconfig, brain, lawPack, seeded, memory, memoryCreated, team, business, crew, capture, automations;
 let decisionLog; // Echo Phase 0: approval-card outcomes of the active project (decision-log.js)
+let echo; // Echo Phase 1: the founder's reviewer for the active project (app/echo); agent engine only
+const { Echo } = require('./echo');
+const { echoRoutes } = require('./echo/routes');
 let automationsOn = false;
 
 // Team choice per project; falls back to the install-wide choice of older versions.
@@ -142,6 +145,8 @@ const provider = ENGINE === 'agent'
   }
   : createProvider({ ...process.env, CREW_PROVIDER: providerKind });
 const captureModel = ENGINE === 'agent' ? sdkModel(undefined, cost => usage.record({ role: 'memory', kind: 'capture', cost })) : providerModel(provider);
+// Echo's reviewer: one call, no tools. Tests can swap it (setEchoModel).
+let echoModel = ENGINE === 'agent' && provider.name !== 'mock' ? sdkModel(process.env.CREW_ECHO_MODEL || 'sonnet', cost => usage.record({ role: 'echo', kind: 'echo', cost })) : null;
 const roleIds = () => Object.keys(roles);
 
 // Open one project: its brain, memory, team, crew and automations. Nothing of
@@ -168,6 +173,11 @@ function openProject(p) {
   }
   crew.team = team;
   crew.notify = notify;
+  echo = ENGINE === 'agent' ? Echo.forProject({
+    dataRoot: HOME, projectId: p.id, check: t => memory.check(t), model: echoModel, brain, roles: roleIds, log: decisionLog,
+    onEvent: ev => broadcast(ev), notify: a => notify(a),
+  }) : null;
+  crew.echo = echo;
   capture = new Capture({
     memory, model: captureModel,
     enabled: !/^(0|false|off|no)$/i.test(process.env.CREW_AUTO_CAPTURE || '') && provider.name !== 'mock',
@@ -260,7 +270,7 @@ async function runBackfill() {
     let chunk = '';
     for (let i = st[r] || 0; i < msgs.length; i++) {
       const m = msgs[i];
-      chunk += `${m.role === 'user' ? 'FOUNDER' : 'SPECIALIST'} (${(m.ts || '').slice(0, 10)}): ${m.text}\n\n`;
+      chunk += `${m.role === 'user' ? (m.author === 'echo' ? 'ECHO (reviewer, not the founder)' : 'FOUNDER') : 'SPECIALIST'} (${(m.ts || '').slice(0, 10)}): ${m.text}\n\n`;
       if (chunk.length > 10000 || i === msgs.length - 1) { jobs.push({ role: r, text: chunk.slice(0, 14000), upTo: i + 1 }); chunk = ''; }
     }
   }
@@ -408,6 +418,7 @@ const server = http.createServer(async (req, res) => {
     if (!sameOrigin(req)) return send(res, 403, { error: 'cross-origin request refused' });
     if (!tokenOk(req)) return send(res, 401, { error: 'missing or wrong session token; reload the page' });
 
+    if (await echoRoutes(req, res, p, { echo, send, readBody, brain, roles })) return;
     if (p === '/api/config' && req.method === 'GET') {
       return send(res, 200, {
         engine: ENGINE, provider: provider.name, model: provider.model, configured: provider.configured,
@@ -884,6 +895,8 @@ module.exports = {
   server, roles, config, approvals, usage, projects, notify, API_TOKEN, openProject,
   setFolderPicker: fn => { pickFolder = fn; }, // tests
   setFolderRevealer: fn => { revealFolder = fn; }, // tests
+  setEchoModel: fn => { echoModel = fn; if (echo) echo.model = fn; }, // tests
+  get echo() { return echo; },
   norm,
   get project() { return project; }, get pconfig() { return pconfig; }, get lawPack() { return lawPack; },
   get crew() { return crew; }, get brain() { return brain; }, get memory() { return memory; }, get capture() { return capture; },

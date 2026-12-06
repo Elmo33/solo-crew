@@ -149,7 +149,8 @@ function decideInner(tool, input, ctx) {
     if (inside(p, ctx.dataRoot)) {
       return {
         decision: 'deny', reason: 'that is solo-crew data outside this project; agents only see the active project',
-        autonomyOk: !writing, risk: 'danger', summary: `Read solo-crew data: ${short(p, 100)}`, detail: p,
+        // Echo's persona and logs stay hidden from agents even with full autonomy (spec rule).
+        autonomyOk: !writing && !inside(p, path.join(path.resolve(ctx.dataRoot), 'echo')), risk: 'danger', summary: `Read solo-crew data: ${short(p, 100)}`, detail: p,
       };
     }
     // The system temp folder is everyone's scratch space (logs, test output).
