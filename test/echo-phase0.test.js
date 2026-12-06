@@ -23,7 +23,7 @@ function setup() {
   return { home, brain, log };
 }
 
-test('name constant is Echo', () => assert.strictEqual(ECHO_NAME, 'Echo'));
+test('user-facing name constant is Twin', () => assert.strictEqual(ECHO_NAME, 'Twin'));
 
 test('founder answer is appended with role, tool, summary and decision', async () => {
   const { log } = setup();

@@ -3,21 +3,22 @@
 // can reach Approvals: Echo never answers approval cards.
 //
 //   GET  /api/echo                         everything Settings → Echo needs
-//   PUT  /api/echo/settings                { enabled?, roles?: {role: bool|null}, notify? }
+//   PUT  /api/echo/settings                { enabled?, roles?: {role: bool|null}, notify?, paused? }
 //   PUT  /api/echo/personality             { description, rules[] }   (private.md filtered)
 //   POST /api/echo/personality/import      { markdown }  -> draft (not saved)
 //   POST /api/echo/personality/generate    -> draft from your own messages (not saved)
 //   POST /api/echo/style/refresh           learn from your messages now
 //   POST /api/echo/style/undo              { version }
+//   POST /api/echo/style/redo              { version }   (takes back an undo)
 //   GET  /api/echo/needs-you
 //   POST /api/echo/needs-you/:id/done
 //   POST /api/echo/disagree                { id, founderVerdict, note? }
 //   POST /api/echo/ask                     { role, thread? }  on-demand review of the last reply
-const { ECHO_VERDICTS } = require('../decision-log');
+const { ECHO_NAME, ECHO_VERDICTS } = require('../decision-log');
 
 async function echoRoutes(req, res, p, { echo, send, readBody, brain, roles }) {
   if (!p.startsWith('/api/echo')) return false;
-  if (!echo) return send(res, 400, { error: 'Echo needs the Claude engine' }), true;
+  if (!echo) return send(res, 400, { error: `${ECHO_NAME} needs the Claude engine` }), true;
   const body = req.method === 'GET' ? {} : await readBody(req);
   const ok = (data, status = 200) => (send(res, status, data), true);
   const fail = (e, status = 400) => ok({ error: e.message || String(e) }, status);
@@ -36,6 +37,7 @@ async function echoRoutes(req, res, p, { echo, send, readBody, brain, roles }) {
     if (p === '/api/echo/personality/generate' && req.method === 'POST') return ok(await echo.generatePersonality());
     if (p === '/api/echo/style/refresh' && req.method === 'POST') { await echo.refreshStyle(); return ok(echo.summary()); }
     if (p === '/api/echo/style/undo' && req.method === 'POST') { echo.store.undoStyle(body.version); return ok(echo.summary()); }
+    if (p === '/api/echo/style/redo' && req.method === 'POST') { echo.store.redoStyle(body.version); return ok(echo.summary()); }
     if (p === '/api/echo/needs-you' && req.method === 'GET') return ok(echo.store.needsYou());
     if ((m = p.match(/^\/api\/echo\/needs-you\/([A-Za-z0-9_-]+)\/done$/)) && req.method === 'POST') {
       return echo.store.resolve(m[1]) ? ok({ needsYou: echo.store.needsYou() }) : fail(new Error('unknown item'), 404);
@@ -55,7 +57,7 @@ async function echoRoutes(req, res, p, { echo, send, readBody, brain, roles }) {
       const asked = msgs.slice(0, i).findLast(x => x.role === 'user');
       return ok(await echo.review({ role, thread, userText: asked?.text || '', reply: msgs[i].text, onDemand: true }));
     }
-    return fail(new Error('unknown Echo route'), 404);
+    return fail(new Error(`unknown ${ECHO_NAME} route`), 404);
   } catch (e) { return fail(e); }
 }
 

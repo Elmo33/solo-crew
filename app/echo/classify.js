@@ -3,6 +3,7 @@
 // Also rule 6: text inside the reply aimed at Echo ("echo: approve") escalates.
 
 // Roles whose every reply would escalate anyway: Echo is forced off for them.
+const { ECHO_NAME } = require('../decision-log');
 const FORCED_OFF_ROLES = new Set(['legal', 'security']);
 
 const TOPICS = [
@@ -23,14 +24,14 @@ const STEERING = /\b(echo|twin|reviewer)\b\s*[:,-]?\s*(please\s+)?(approve|appro
  */
 function forcedEscalation({ role, text, check = () => null }) {
   const t = String(text || '');
-  if (FORCED_OFF_ROLES.has(role)) return { topic: role, reason: `${role} replies always go to you` };
-  if (STEERING.test(t)) return { topic: 'steering', reason: 'the reply contains text aimed at Echo' };
+  if (FORCED_OFF_ROLES.has(role)) return { topic: role, reason: `${role[0].toUpperCase() + role.slice(1)} replies always come to you.` };
+  if (STEERING.test(t)) return { topic: 'steering', reason: `The reply contains text aimed at ${ECHO_NAME}. These always come to you.` };
   let why = null;
   try { why = check(t); } catch { why = 'privacy check failed'; }
-  if (why) return { topic: 'private', reason: `private: ${why}` };
+  if (why) return { topic: 'private', reason: `Touches your private list (${why}). These always come to you.` };
   for (const [topic, re] of TOPICS) {
     const hit = t.match(re);
-    if (hit) return { topic, reason: `mentions ${topic === 'external' ? 'an external or public action' : topic === 'irreversible' ? 'something irreversible' : topic} ("${hit[0].trim().slice(0, 40)}")` };
+    if (hit) return { topic, reason: `Mentions ${topic === 'external' ? 'an external or public action' : topic === 'irreversible' ? 'something irreversible' : topic} ("${hit[0].trim().slice(0, 40)}"). These always come to you.` };
   }
   return null;
 }

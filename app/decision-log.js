@@ -13,7 +13,9 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const ECHO_NAME = 'Echo'; // product name of the founder twin; use this in all copy
+// User-facing name: Twin (renamed from Echo 2026-12-06). Code, data paths
+// (app/echo, ~/.solo-crew/echo) and CREW_ECHO_MODEL keep "echo": no migration.
+const ECHO_NAME = 'Twin'; // product name of the founder twin; use this in all copy
 const FOUNDER_DECISIONS = ['allow', 'always', 'deny'];
 const ECHO_VERDICTS = ['approve', 'changes', 'escalate'];
 const MAX_TEXT = 500;

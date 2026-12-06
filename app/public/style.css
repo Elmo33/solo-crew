@@ -567,3 +567,55 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--ink); flex
 #inboxBtnCount { font-weight: 700; }
 .t-bill { color: var(--muted); border-bottom: 1px dotted var(--line-strong); cursor: help; }
 .t-bill.api { color: var(--attention); }
+
+/* ---- Twin (spec-echo-ui.md): a hollow, dashed copy of your own bubble */
+:root { --echo-bg: color-mix(in srgb, var(--user) 6%, var(--panel)); --echo-line: color-mix(in srgb, var(--user) 45%, transparent); }
+.msg.twin { flex-direction: column; align-items: flex-end; gap: 3px; margin-top: -8px; }
+.msg.twin .twin-label { font-size: 12px; color: var(--muted); margin-right: 32px; }
+.msg.twin .twin-row { display: flex; gap: 8px; align-items: flex-end; justify-content: flex-end; max-width: 80%; }
+.msg.twin .bubble { background: var(--echo-bg); color: var(--text); border: 1.5px dashed var(--echo-line); border-radius: 16px 16px 4px 16px; padding: 9px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg.twin.needs .bubble { border-left: 3px solid var(--attention); }
+.msg.twin.resolved, .msg.twin.disagreed { opacity: .65; }
+.twin-avatar { width: 24px; height: 24px; flex: none; display: inline-grid; place-items: center; border-radius: 50%; background: var(--echo-bg); border: 1.5px dashed var(--echo-line); font-size: 13px; color: var(--text); }
+.twin-rule { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.twin-foot { margin-right: 32px; color: var(--muted); }
+.twin-why { margin-right: 32px; max-width: 70%; text-align: right; }
+.twin-disagree { justify-content: flex-end; margin-right: 32px; }
+.twin-disagree input { min-width: 260px; }
+.twin-approved { display: flex; flex-direction: column; align-items: flex-end; margin: -14px 0 18px; }
+.twin-approved.disagreed > .link { text-decoration: line-through; }
+.twin-nudge { text-align: right; margin: -12px 32px 18px 0; }
+.twin-original { margin: 0 0 12px; }
+.twin-original > summary { cursor: pointer; font-size: 12.5px; color: var(--muted); padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); list-style: none; }
+.twin-original > summary::after { content: ' ▸'; }
+.twin-original[open] > summary::after { content: ' ▾'; }
+.twin-original[open] > .msg { margin-top: 10px; opacity: .8; }
+.msg.twin-status { justify-content: flex-end; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.twin-pill { font-size: 12.5px; border: 1.5px dashed var(--echo-line); border-radius: 20px; padding: 3px 10px; }
+.twin-pill.attention { border-color: var(--attention); color: var(--attention); }
+.twin-head { background: var(--echo-bg); border: 1.5px dashed var(--echo-line); }
+#twinView { position: relative; }
+#twinDesc { width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg); color: var(--text); resize: vertical; }
+.twin-h { margin-top: 16px !important; }
+.twin-h-row { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.twin-h-row h3 { margin: 0; }
+.twin-rules { margin: 8px 0 0; padding-left: 22px; display: flex; flex-direction: column; gap: 4px; }
+.twin-rule-row { padding: 3px 0; }
+.twin-rule-row > * { vertical-align: middle; }
+.twin-rule-row { display: list-item; }
+.twin-rule-row .row-tools { float: right; opacity: .35; transition: opacity .15s; }
+.twin-rule-row:hover .row-tools, .twin-rule-row:focus-within .row-tools, .twin-rule-row.draft .row-tools { opacity: 1; }
+.twin-rule-row.draft { color: var(--muted); }
+.twin-rule-row.draft .pill { margin-right: 6px; }
+.twin-draft-desc { margin-top: 8px; padding: 8px 10px; border: 1px dashed var(--line-strong); border-radius: var(--radius); }
+.twin-tools { margin-top: 12px; }
+.twin-style { margin: 8px 0; color: var(--text); }
+.twin-roles summary { cursor: pointer; list-style: none; }
+.twin-role-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 12px; margin: 10px 0; }
+.twin-panel { top: var(--head-h, 65px); }
+.twin-versions { padding: 10px 14px; }
+.twin-version { border-bottom: 1px solid var(--line); padding: 10px 0; font-size: 13px; }
+.twin-version .add { color: var(--ok); }
+.twin-version .del { color: var(--muted); text-decoration: line-through; }
+.twin-version.undone > *:not(.inline-form) { text-decoration: line-through; opacity: .6; }
+.twin-link { margin-top: 14px; }

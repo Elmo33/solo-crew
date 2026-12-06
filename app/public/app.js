@@ -220,10 +220,11 @@ async function openChat(role, thread) {
   }
   if (!convo.messages.length) box.innerHTML = emptyState(r, !thread);
   const live = state.sending.has(curKey()) || convo.busy;
-  for (const m of convo.messages) box.appendChild(messageEl(m.pending && !live ? { ...m, interrupted: true } : m));
+  appendConversation(box, convo.messages, live);
   if (live) box.appendChild(pendingEl(curKey()));
   scrollDown(true);
   updateComposer();
+  updateTwinPill();
   $('#input').focus();
 }
 
@@ -410,6 +411,12 @@ function pendingEl(key) {
   el.className = 'msg assistant pending';
   el.id = 'pending';
   el.dataset.group = r.group;
+  if (p.reviewing) {
+    // Twin is looking at the reply (or the specialist is revising after its feedback).
+    el.className = 'msg twin-status';
+    el.innerHTML = `<span class="spinner"></span> ${p.reviewing === 'revising' ? `${esc(r.title)} is revising after ${esc(twinName())}'s feedback…` : `${esc(twinName())} is reviewing…`}`;
+    return el;
+  }
   el.innerHTML = `<div class="avatar">${r.icon}</div><div class="body">${eventsHtml(p.events)}
     ${p.thinking ? `<div class="bubble md thinking-text">${md(p.thinking)}</div>` : ''}
     <div class="bubble typing"><span></span><span></span><span></span></div></div>`;
@@ -466,6 +473,7 @@ async function send(text, { routeKey = '' } = {}) {
   updateComposer(); renderRoles();
 
   let finalMsg = null;
+  let twinSeen = false; // Twin reviewed this turn: the chat is reloaded from the server at the end
   const ac = new AbortController();
   pending[key].abort = () => {
     fetch(`/api/chat/${roleId}/stop`, { method: 'POST', headers: HEADERS, body: JSON.stringify({ thread: threadId }) }).catch(() => {});
@@ -490,7 +498,18 @@ async function send(text, { routeKey = '' } = {}) {
         const line = chunk.split('\n').find(l => l.startsWith('data: '));
         if (!line) continue;
         const ev = JSON.parse(line.slice(6));
-        if (ev.type === 'done') finalMsg = { role: 'assistant', text: ev.text, events: ev.events };
+        if (ev.type === 'done') {
+          finalMsg = { role: 'assistant', text: ev.text, events: ev.events };
+          // With Twin on, the stream goes on after the reply: show it now, then "reviewing…".
+          if (twinOnFor(roleId)) {
+            twinSeen = true;
+            const abort = pending[key].abort;
+            pending[key] = { events: [], reviewing: true, abort };
+            if (curKey() === key) { $('#pending')?.remove(); box.appendChild(messageEl(finalMsg)); refreshPending(key); }
+          }
+        }
+        else if (ev.type === 'echo_verdict') { twinSeen = true; pending[key].reviewing = ev.verdict === 'changes' ? 'revising' : true; refreshPending(key); }
+        else if (ev.type === 'echo_error') { twinSeen = true; toast(`${twinName()} couldn't review: ${ev.error}`, true); }
         else if (ev.type === 'error') throw new Error(ev.error);
         else if (ev.type === 'thinking') { pending[key].thinking = ev.text; refreshPending(key); }
         else if (ev.type === 'approval_request') showApproval(ev);
@@ -510,7 +529,11 @@ async function send(text, { routeKey = '' } = {}) {
   // If you're looking at a colleague's "Questions from colleagues" chat, show the new exchange.
   const consulted = (finalMsg.events || []).some(ev => ev.type === 'consult_end' && ev.to === state.current);
   if (curKey() !== key && consulted && state.thread === 'consults' && !state.sending.has(curKey())) openChat(state.current, 'consults');
-  if (curKey() === key) {
+  if (twinSeen) {
+    // The saved chat has Twin's verdicts and the revision: show it as stored.
+    await loadTwin();
+    if (curKey() === key) { await openChat(roleId, threadId); twinNudge(); }
+  } else if (curKey() === key) {
     $('#pending')?.remove();
     const el = messageEl(finalMsg);
     if (finalMsg.error) el.classList.add('error');
@@ -600,6 +623,8 @@ function showView(v) {
   $('#brainView').hidden = v !== 'brain';
   $('#integrationsView').hidden = v !== 'integrations';
   $('#memoryView').hidden = v !== 'memory';
+  $('#twinView').hidden = v !== 'twin';
+  $('#twinBtn').classList.toggle('active', v === 'twin');
   $('#memoryBtn').classList.toggle('active', v === 'memory');
   for (const k of ['today', 'pipeline', 'auto', 'team']) {
     $(`#${k}View`).hidden = v !== k;
@@ -1834,6 +1859,7 @@ function handleLiveEvent(ev) {
     desktopNotify(`${state.byId[ev.role]?.title || ev.role} needs your approval`, ev.summary || ev.tool);
   } else if (ev.type === 'approval_done') closeApproval(ev.id);
   else if (ev.type === 'autonomy') setAutonomyPill(ev.on);
+  else if (ev.type === 'echo' || ev.type === 'echo_learned') loadTwin().then(() => { if (!$('#twinView').hidden) renderTwin(); });
   else if (ev.type === 'project') {
     if (ev.project?.id !== state.projects?.active) { toast(`Switched to ${ev.project?.name} in another window; reloading…`); setTimeout(() => location.reload(), 1200); }
   } else if (ev.type === 'alert') {
@@ -2162,7 +2188,7 @@ function autonomyCard() {
   return `<div class="form-card autonomy-card">
     <label class="check"><input type="checkbox" data-autonomy${on ? ' checked' : ''}> <b>Full autonomy (no approval cards)</b></label>
     <p class="muted small">${on
-      ? 'On: every specialist, in every project, acts without asking you. Nothing waits for a click. Each action that would have asked is still written to the Echo approvals log. <code>.env</code> files and keys stay blocked for the file tools.'
+      ? 'On: every specialist, in every project, acts without asking you. Nothing waits for a click. Each action that would have asked is still written to the approvals log. <code>.env</code> files and keys stay blocked for the file tools.'
       : 'Off: specialists ask before risky actions (see below).'}</p>
   </div>`;
 }
@@ -2170,7 +2196,9 @@ function autonomyCard() {
 function accessView(d) {
   const groups = groupedRoles();
   return `${autonomyCard()}<p class="intro">Each folder is <b>read-only</b> or <b>can edit</b> for each specialist. Specialists work on their own: in folders set to edit they change files and run any command without asking. You are only asked before something could harm your computer outside the project (deleting or overwriting files elsewhere, system settings) or touch secrets. <code>.env</code> files, keys and credentials are always blocked.</p>
-    <div class="list">${Object.values(groups).flat().map(r => accessRow(r, d)).join('')}</div>`;
+    <div class="list">${Object.values(groups).flat().map(r => accessRow(r, d)).join('')}</div>
+    <div class="list twin-link"><div class="row"><span class="row-icon">◐</span><div class="row-main"><div class="row-title">Twin personality</div><div class="muted small">How ${esc(twinName())} reviews for you</div></div>
+      <div class="row-actions"><button class="ghost" data-open-twin>Open in Settings ›</button></div></div></div>`;
 }
 // ---- folder access mode (spec-folder-access-mode.md): always visible, chosen when linking
 const EDIT_BY_DEFAULT = new Set(['engineer', 'devops']);
@@ -2241,6 +2269,7 @@ function grantsView(d) {
 $('#integrationsBody').addEventListener('click', async e => {
   const t = e.target.closest('button');
   if (!t) return;
+  if (t.matches('[data-open-twin]')) return openTwin();
   if (t.dataset.tab || t.dataset.goto) { integ.tab = t.dataset.tab || t.dataset.goto; integ.adding = null; renderIntegrations(); $('#integrationsBody').scrollTop = 0; return; }
   const add = t.closest('[data-add]');
   if (add) { integ.adding = { type: add.dataset.add }; renderIntegrations(); $('.integ-form input[name=name]')?.focus(); return; }
@@ -2397,11 +2426,419 @@ $('#integrationsBody').addEventListener('submit', async e => {
 $('#integrationsBtn').addEventListener('click', () => openIntegrations());
 $('#backBtn2').addEventListener('click', () => selectRole(state.current));
 
+// ---------------------------------------------------------------- Twin
+// The manager's twin (spec-echo-ui.md; renamed from Echo, API stays /api/echo).
+// Reviews a specialist's reply the way the manager would. Advisory only.
+const twin = { data: null, drafts: [], draftDesc: '', setup: false, dropped: 0 };
+const TWIN_GLYPH = '◐';
+async function loadTwin() {
+  twin.data = await api('/api/echo').catch(() => null);
+  updateTwinPill();
+  return twin.data;
+}
+// "Saba's twin"; "Your twin" when founder.md has no name.
+const twinName = () => (twin.data?.managerName ? `${twin.data.managerName}'s twin` : 'Your twin');
+function twinOnFor(role) {
+  const d = twin.data;
+  return Boolean(d?.enabled && d.modelAvailable && !d.forcedOff?.includes(role) && d.roles?.[role] !== false);
+}
+function updateTwinPill() {
+  const pill = $('#twinPill');
+  if (!pill) return;
+  const on = state.current && twinOnFor(state.current);
+  pill.hidden = !on;
+  if (!on) return;
+  const n = twin.data.needsYou?.length || 0;
+  pill.textContent = `${TWIN_GLYPH} ${twinName()} on${n ? ` · ${n} need${n === 1 ? 's' : ''} you` : ''}`;
+  pill.classList.toggle('attention', n > 0);
+}
+$('#twinPill').addEventListener('click', () => openNeedsYou());
+
+// Chat history with Twin's verdicts. Twin's revision request (a user message
+// with author 'echo') is shown as Twin's bubble, not as a message from you.
+function appendConversation(box, msgs, live) {
+  msgs.forEach((m, i) => {
+    if (m.role === 'user' && m.author === 'echo') return;
+    let el = messageEl(m.pending && !live ? { ...m, interrupted: true } : m);
+    if (m.role === 'assistant' && m.echo) {
+      const revised = m.echo.verdict === 'changes' && msgs.slice(i + 1).some(x => x.role === 'assistant');
+      if (revised) {
+        const d = document.createElement('details');
+        d.className = 'twin-original';
+        d.innerHTML = `<summary>Original reply · revised after ${esc(twinName())}'s feedback</summary>`;
+        d.appendChild(el);
+        el = d;
+      }
+      box.appendChild(el);
+      box.appendChild(twinEl(m.echo));
+    } else box.appendChild(el);
+  });
+}
+
+const TWIN_VERDICT = { approve: 'Approved', changes: 'Asked for changes', escalate: 'Needs you' };
+// What the manager would have said instead (for "I disagree").
+const TWIN_OPPOSITE = { approve: 'changes', changes: 'approve', escalate: 'approve' };
+function twinRuleLine(v) {
+  if (v.forced || !v.rule) return '';
+  const isRule = (twin.data?.personality?.rules || []).some(r => r.toLowerCase() === v.rule.toLowerCase());
+  return `<div class="twin-rule">── ${isRule ? 'Rule' : 'Style'}: “${esc(v.rule)}”</div>`;
+}
+function twinWhy(v) {
+  return `<div class="twin-why small muted" hidden>${esc(TWIN_VERDICT[v.verdict] || v.verdict)}${v.forced ? ' · always comes to you (decided by a fixed rule, no model call)' : ''}${v.rule ? ` · ${esc(v.rule)}` : ''}${v.round > 1 ? ` · round ${v.round}` : ''}</div>`;
+}
+const twinDisagreeForm = () => `<form class="twin-disagree inline-form" hidden><input name="note" placeholder="What would you have said? (optional)" maxlength="500"><button class="ghost">Save</button></form>`;
+function twinEl(v) {
+  const el = document.createElement('div');
+  el.dataset.twinId = v.id;
+  el.dataset.twinVerdict = v.verdict;
+  if (v.verdict === 'approve') {
+    el.className = 'twin-approved';
+    el.innerHTML = `<button class="link" data-twin-act="why">${TWIN_GLYPH} ${esc(twinName())} approved ✓</button>
+      <div class="twin-why small muted" hidden>${esc(v.reason)} · <button class="link" data-twin-act="disagree">I disagree</button></div>${twinDisagreeForm()}`;
+    return el;
+  }
+  const needs = v.verdict === 'escalate';
+  const notYou = (twin.data?.agreement?.total ?? 0) < 10 ? ' · not you' : '';
+  el.className = `msg twin${needs ? ' needs' : ''}`;
+  el.innerHTML = `<div class="twin-label">${esc(twinName())}${needs ? ' · needs you' : notYou}</div>
+    <div class="twin-row"><div class="bubble">${esc(v.reason)}${twinRuleLine(v)}</div><span class="twin-avatar" aria-hidden="true">${TWIN_GLYPH}</span></div>
+    <div class="twin-foot small">${needs
+      ? '<button class="link" data-twin-act="reply">Reply</button> · <button class="link" data-twin-act="notneeded">Not needed</button>'
+      : `<span class="muted">${TWIN_VERDICT[v.verdict]}</span> · <button class="link" data-twin-act="disagree">I disagree</button>`}
+      · <button class="link" data-twin-act="why">Why?</button></div>
+    ${twinWhy(v)}${twinDisagreeForm()}`;
+  return el;
+}
+async function twinDisagree(el, note = '') {
+  const founderVerdict = TWIN_OPPOSITE[el.dataset.twinVerdict] || 'approve';
+  await api('/api/echo/disagree', { method: 'POST', body: JSON.stringify({ id: el.dataset.twinId, founderVerdict, note }) });
+  toast(`Saved. ${twinName()} will learn from it.`);
+  el.classList.add('disagreed');
+  await loadTwin();
+}
+$('#messages').addEventListener('click', async e => {
+  const b = e.target.closest('[data-twin-act]');
+  if (!b) return;
+  const el = b.closest('[data-twin-id]');
+  const act = b.dataset.twinAct;
+  try {
+    if (act === 'why') { const w = el.querySelector('.twin-why'); w.hidden = !w.hidden; }
+    else if (act === 'disagree') { const f = el.querySelector('.twin-disagree'); f.hidden = false; f.querySelector('input').focus(); }
+    else if (act === 'notneeded') { b.disabled = true; await twinDisagree(el, 'Not needed'); }
+    else if (act === 'reply') {
+      await api(`/api/echo/needs-you/${el.dataset.twinId}/done`, { method: 'POST' }).catch(() => {});
+      el.classList.add('resolved');
+      await loadTwin();
+      $('#input').focus();
+    }
+  } catch (err) { toast(err.message, true); }
+});
+$('#messages').addEventListener('submit', async e => {
+  const f = e.target.closest('.twin-disagree');
+  if (!f) return;
+  e.preventDefault();
+  try { await twinDisagree(f.closest('[data-twin-id]'), f.note.value.trim()); f.hidden = true; } catch (err) { toast(err.message, true); }
+});
+// One muted line, once per learned version, under the newest Twin message.
+function twinNudge() {
+  const cur = twin.data?.style?.current;
+  if (!cur || Number(localStorage.getItem('crew.twinNudged') || 0) >= cur.version) return;
+  const last = [...document.querySelectorAll('#messages [data-twin-id]')].pop();
+  if (!last) return;
+  const n = cur.changes?.added?.length || 0;
+  const line = document.createElement('div');
+  line.className = 'twin-nudge small muted';
+  line.innerHTML = `${esc(twinName())} learned ${n || 'some'} new thing${n === 1 ? '' : 's'} about how you review · <button class="link">See</button>`;
+  line.querySelector('button').onclick = () => openTwin({ learned: true });
+  last.after(line);
+  localStorage.setItem('crew.twinNudged', String(cur.version));
+}
+
+// Needs-you list (header pill). Reuses the inbox modal.
+function openNeedsYou() {
+  const m = $('#inboxModal');
+  const role = state.current;
+  const r = state.byId[role];
+  const render = () => {
+    const items = twin.data?.needsYou || [];
+    m.innerHTML = `<div class="modal-card project-card inbox-card twin-card">
+      <div class="modal-head"><span class="twin-avatar">${TWIN_GLYPH}</span><h2 id="inboxTitle">${esc(twinName())}: needs you</h2><button class="ghost icon-only" data-close aria-label="Close">✕</button></div>
+      ${items.length ? `<ul class="inbox-list">${items.map(v => `<li>
+        <div class="inbox-meta small muted">${roleChip(v.role)} · ${esc(relTime(v.at))}${v.forced ? ' · always comes to you' : ''}</div>
+        <div class="inbox-text">${esc(v.reason)}</div>
+        <div class="inline-form"><button class="primary" data-open="${esc(v.role)}|${esc(v.thread)}">Open chat</button><button class="ghost" data-done="${esc(v.id)}">Done</button></div>
+      </li>`).join('')}</ul>` : `<p class="muted">Nothing needs you. ${esc(twinName())} sends anything about money, legal, security, deploys or deletions here.</p>`}
+      ${r ? `<label class="check small"><input type="checkbox" data-twin-role${twinOnFor(role) ? ' checked' : ''}> ${esc(twinName())} reviews ${esc(r.title)}'s replies</label>` : ''}
+      <p class="small"><button class="link" data-settings>Twin settings ›</button></p>
+    </div>`;
+  };
+  render();
+  m.hidden = false;
+  m.onclick = async e => {
+    if (e.target === m || e.target.closest('[data-close]')) { m.hidden = true; return; }
+    if (e.target.closest('[data-settings]')) { m.hidden = true; return openTwin(); }
+    const o = e.target.closest('[data-open]');
+    if (o) { const [ro, th] = o.dataset.open.split('|'); m.hidden = true; return openChat(ro, th); }
+    const d = e.target.closest('[data-done]');
+    if (d) {
+      d.disabled = true;
+      try { await api(`/api/echo/needs-you/${d.dataset.done}/done`, { method: 'POST' }); await loadTwin(); render(); } catch (err) { toast(err.message, true); }
+    }
+  };
+  m.onchange = async e => {
+    if (!e.target.matches('[data-twin-role]')) return;
+    try { twin.data = await api('/api/echo/settings', { method: 'PUT', body: JSON.stringify({ roles: { [role]: e.target.checked ? null : false } }) }); updateTwinPill(); }
+    catch (err) { toast(err.message, true); }
+  };
+}
+
+// ---- Settings → Twin (one page, autosave)
+async function openTwin({ setup = false, learned = false } = {}) {
+  if (!(await confirmLeaveBrain())) return;
+  showView('twin');
+  document.body.classList.remove('nav-open');
+  $('#inboxModal').hidden = true;
+  await loadTwin();
+  twin.setup = setup || Boolean(twin.data && !twin.data.enabled && !twin.data.ready);
+  renderTwin();
+  if (learned) openTwinLearned();
+}
+$('#twinBtn').addEventListener('click', () => openTwin());
+
+function twinSaved(text = 'Saved ✓') { $('#twinSaved').textContent = text; setTimeout(() => { if ($('#twinSaved').textContent === text) $('#twinSaved').textContent = ''; }, 2500); }
+const twinReady = () => Boolean($('#twinDesc')?.value.trim() || twin.data?.personality.rules.length);
+
+function renderTwin() {
+  const body = $('#twinBody');
+  const d = twin.data;
+  if (!d) {
+    body.innerHTML = '<div class="form-card"><p>Twin needs the <b>Claude engine</b>. This copy of solo-crew runs without it.</p></div>';
+    return;
+  }
+  const name = twinName();
+  $('#twinTitle').textContent = twin.setup ? 'Set up Twin' : 'Twin';
+  $('#twinSub').textContent = twin.setup ? `Tell ${name} how you judge work. You can change this any time.` : `Reviews specialists' replies the way you would. It can't approve cards, run tools or speak for you anywhere else.`;
+  const p = d.personality;
+  const rules = p.rules.map((r, i) => `<li class="twin-rule-row" data-rule="${i}"><span class="grow">${esc(r)}</span>
+    <span class="row-tools"><button class="ghost icon-only" data-rule-act="edit" title="Edit" aria-label="Edit rule">✎</button><button class="ghost icon-only" data-rule-act="up" title="Move up" aria-label="Move up"${i ? '' : ' disabled'}>↑</button><button class="ghost icon-only" data-rule-act="down" title="Move down" aria-label="Move down"${i < p.rules.length - 1 ? '' : ' disabled'}>↓</button><button class="ghost icon-only" data-rule-act="delete" title="Delete" aria-label="Delete rule">✕</button></span></li>`).join('');
+  const drafts = twin.drafts.map((r, i) => `<li class="twin-rule-row draft" data-draft="${i}"><span class="pill">Draft</span><span class="grow">${esc(r)}</span>
+    <span class="row-tools"><button class="ghost" data-draft-act="keep">✓ Keep</button><button class="ghost" data-draft-act="drop">✕ Drop</button></span></li>`).join('');
+  const draftDesc = twin.draftDesc ? `<div class="twin-draft-desc"><span class="pill">Draft</span> <span class="small">${esc(twin.draftDesc)}</span>
+    <div class="inline-form"><button class="ghost" data-draft-desc="keep">✓ Add to description</button><button class="ghost" data-draft-desc="drop">✕ Drop</button></div></div>` : '';
+  const style = d.style.current;
+  const roles = state.roles;
+  const reviewing = roles.filter(r => !d.forcedOff.includes(r.id) && d.roles[r.id] !== false);
+  body.innerHTML = `
+    ${twin.setup ? '' : `<div class="form-card twin-switch"><label class="check"><input type="checkbox" data-twin-enabled${d.enabled ? ' checked' : ''}${d.ready || d.enabled ? '' : ' disabled'}> <b>${esc(name)} is ${d.enabled ? 'on' : 'off'}</b></label>
+      ${d.ready ? '' : '<p class="muted small">Write a description or one rule first.</p>'}
+      ${d.modelAvailable ? '' : '<p class="warn-text small">No reviewer model is available in this copy of solo-crew, so nothing gets reviewed.</p>'}</div>`}
+    <div class="form-card">
+      <h3>Who I am &amp; how I judge work</h3>
+      <textarea id="twinDesc" rows="4" maxlength="4000" placeholder="e.g. I ship fast, hate clutter, want things to work like a normal IDE, no hype.">${esc(p.description)}</textarea>
+      ${draftDesc}
+      <h3 class="twin-h">My rules <span class="muted small">(always win over what ${esc(name)} learns)</span></h3>
+      <ol class="twin-rules">${rules}${drafts}</ol>
+      <form class="inline-form" data-add-rule><input name="rule" maxlength="300" placeholder="+ Add rule, e.g. Escalate anything that costs money" class="grow"><button class="ghost">Add</button></form>
+      <div class="inline-form twin-tools">
+        <button class="${twin.setup ? 'primary' : 'ghost'}" data-generate${d.modelAvailable ? '' : ' disabled title="Needs the Claude engine"'}>Generate from my messages</button>
+        <button class="ghost" data-import>Import .md</button><input type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" data-import-file hidden>
+      </div>
+      ${twin.dropped ? `<p class="muted small">${twin.dropped} line${twin.dropped === 1 ? '' : 's'} removed: it matched your private list.</p>` : ''}
+      ${twin.setup ? `<div class="form-actions"><button class="ghost" data-setup-cancel>Cancel</button><button class="primary" data-setup-on${twinReady() ? '' : ' disabled'} title="Write a description or one rule first">Turn on ${esc(name)}</button></div>` : ''}
+    </div>
+    ${twin.setup ? '' : `
+    <div class="form-card">
+      <div class="twin-h-row"><h3>Learned style</h3><span class="muted small">${style ? `updated ${esc(relTime(style.at))} ago · v${style.version}` : `not learned yet · learns every ${d.style.every} of your messages (${d.style.seen} so far)`}</span>
+        <span class="grow"></span><button class="link" data-learned>View changes ›</button></div>
+      ${style ? `<div class="twin-style small">${style.profile.split('\n').map(l => `<div>${esc(l)}</div>`).join('')}</div>` : ''}
+      <div class="inline-form"><button class="ghost" data-learn-now${d.modelAvailable ? '' : ' disabled'}>Learn from my messages now</button>
+        <label class="check small"><input type="checkbox" data-twin-paused${d.paused ? ' checked' : ''}> Pause learning</label></div>
+    </div>
+    <div class="form-card">
+      <details class="twin-roles"><summary><b>Reviewing in</b> <span class="muted small">${reviewing.map(r => esc(r.title)).slice(0, 3).join(', ')}${reviewing.length > 3 ? '…' : ''} (${reviewing.length})</span> <span class="link small">Change ›</span></summary>
+        <div class="twin-role-list">${roles.map(r => {
+          const forced = d.forcedOff.includes(r.id);
+          return `<label class="check small"><input type="checkbox" data-twin-r="${r.id}"${forced ? ' disabled' : d.roles[r.id] !== false ? ' checked' : ''}> ${r.icon} ${esc(r.title)}${forced ? ' <span class="muted">Always comes to you</span>' : ''}</label>`;
+        }).join('')}</div></details>
+      <label class="check small"><input type="checkbox" data-twin-notify${d.notify ? ' checked' : ''}> Desktop notification when ${esc(name)} needs you</label>
+      ${d.agreement.show ? `<p class="small">Agreement: <b>${d.agreement.agreed} / ${d.agreement.total}</b></p>` : `<p class="muted small">Agreement appears after 30 reviews (${d.agreement.total} so far).</p>`}
+    </div>`}`;
+}
+
+async function saveTwinPersonality({ description = $('#twinDesc')?.value ?? twin.data.personality.description, rules = twin.data.personality.rules } = {}) {
+  const r = await api('/api/echo/personality', { method: 'PUT', body: JSON.stringify({ description, rules }) });
+  twin.data = r;
+  if (r.dropped?.length) twin.dropped = r.dropped.length;
+  twinSaved();
+  updateTwinPill();
+  return r;
+}
+async function setTwinSettings(patch) {
+  twin.data = await api('/api/echo/settings', { method: 'PUT', body: JSON.stringify(patch) });
+  updateTwinPill();
+  twinSaved();
+}
+$('#twinBody').addEventListener('focusout', async e => {
+  if (!e.target.matches('#twinDesc') || e.target.value === twin.data.personality.description) return;
+  // Re-render only when focus didn't move to a button (it would be replaced before its click lands).
+  try { await saveTwinPersonality(); if (!e.relatedTarget?.closest?.('button')) renderTwin(); } catch (err) { toast(err.message, true); }
+});
+$('#twinBody').addEventListener('input', e => {
+  if (e.target.matches('#twinDesc') && $('[data-setup-on]')) $('[data-setup-on]').disabled = !twinReady();
+});
+$('#twinBody').addEventListener('submit', async e => {
+  if (!e.target.matches('[data-add-rule]')) return;
+  e.preventDefault();
+  const v = e.target.rule.value.trim();
+  if (!v) return;
+  try { await saveTwinPersonality({ rules: [...twin.data.personality.rules, v] }); renderTwin(); $('[data-add-rule] input')?.focus(); } catch (err) { toast(err.message, true); }
+});
+$('#twinBody').addEventListener('change', async e => {
+  const t = e.target;
+  try {
+    if (t.matches('[data-twin-enabled]')) {
+      await setTwinSettings({ enabled: t.checked });
+      toast(t.checked ? twinOnToast() : `${twinName()} is off`);
+    } else if (t.matches('[data-twin-paused]')) await setTwinSettings({ paused: t.checked });
+    else if (t.matches('[data-twin-notify]')) {
+      if (t.checked && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+      await setTwinSettings({ notify: t.checked });
+    } else if (t.matches('[data-twin-r]')) await setTwinSettings({ roles: { [t.dataset.twinR]: t.checked ? null : false } });
+    else if (t.matches('[data-import-file]')) {
+      const file = t.files[0];
+      t.value = '';
+      if (file) twinAddDraft(await api('/api/echo/personality/import', { method: 'POST', body: JSON.stringify({ markdown: await file.text() }) }));
+      return;
+    } else return;
+    renderTwin();
+  } catch (err) { toast(err.message, true); await loadTwin(); renderTwin(); }
+});
+function twinOnToast() {
+  const n = state.roles.filter(r => twinOnFor(r.id)).length;
+  return `${twinName()} is on for ${n} chat${n === 1 ? '' : 's'}. It starts with your next reply.`;
+}
+// Generate / Import add Draft rows under the existing rules; they never overwrite.
+function twinAddDraft(d) {
+  const have = new Set([...twin.data.personality.rules, ...twin.drafts].map(r => r.toLowerCase()));
+  twin.drafts.push(...(d.rules || []).filter(r => !have.has(r.toLowerCase())));
+  const cur = ($('#twinDesc')?.value || '').trim();
+  if (d.description && d.description.trim() !== cur) {
+    if (!cur) { $('#twinDesc').value = d.description; } else twin.draftDesc = d.description;
+  }
+  twin.dropped = d.dropped?.length || 0;
+  const desc = $('#twinDesc')?.value;
+  renderTwin();
+  if (desc !== undefined) $('#twinDesc').value = desc;
+  if ($('[data-setup-on]')) $('[data-setup-on]').disabled = !(twinReady() || twin.drafts.length);
+  if (!(d.rules || []).length && !d.description) toast('Nothing new found');
+}
+$('#twinBody').addEventListener('click', async e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const rules = [...twin.data.personality.rules];
+  try {
+    if (b.matches('[data-generate]')) {
+      b.disabled = true; b.textContent = 'Reading your messages…';
+      try { twinAddDraft(await api('/api/echo/personality/generate', { method: 'POST' })); } finally { b.disabled = false; b.textContent = 'Generate from my messages'; }
+    } else if (b.matches('[data-import]')) $('[data-import-file]').click();
+    else if (b.dataset.draftAct) {
+      const i = Number(b.closest('[data-draft]').dataset.draft);
+      const [rule] = twin.drafts.splice(i, 1);
+      if (b.dataset.draftAct === 'keep') await saveTwinPersonality({ rules: [...rules, rule] });
+      renderTwin();
+    } else if (b.dataset.draftDesc) {
+      const desc = ($('#twinDesc').value.trim() + '\n\n' + twin.draftDesc).trim();
+      twin.draftDesc = '';
+      if (b.dataset.draftDesc === 'keep') await saveTwinPersonality({ description: desc });
+      renderTwin();
+    } else if (b.dataset.ruleAct) {
+      const i = Number(b.closest('[data-rule]').dataset.rule);
+      const act = b.dataset.ruleAct;
+      if (act === 'edit') {
+        const v = prompt('Edit rule', rules[i]);
+        if (v === null || !v.trim()) return;
+        rules[i] = v.trim();
+      } else if (act === 'up' || act === 'down') {
+        const j = act === 'up' ? i - 1 : i + 1;
+        [rules[i], rules[j]] = [rules[j], rules[i]];
+      } else if (act === 'delete') {
+        const [gone] = rules.splice(i, 1);
+        await saveTwinPersonality({ rules });
+        renderTwin();
+        TOAST_ACTIONS.twinRule = a => saveTwinPersonality({ rules: [...twin.data.personality.rules.slice(0, a.i), a.rule, ...twin.data.personality.rules.slice(a.i)] }).then(renderTwin);
+        return actionToast('Rule deleted.', [{ label: 'Undo', act: 'twinRule', i, rule: gone }]);
+      }
+      await saveTwinPersonality({ rules });
+      renderTwin();
+    } else if (b.matches('[data-setup-cancel]')) {
+      twin.setup = false; twin.drafts = []; twin.draftDesc = '';
+      selectRole(state.current);
+    } else if (b.matches('[data-setup-on]')) {
+      // Kept drafts count as rules once you turn it on.
+      await saveTwinPersonality({ rules: [...rules, ...twin.drafts] });
+      twin.drafts = [];
+      await setTwinSettings({ enabled: true });
+      twin.setup = false;
+      toast(twinOnToast());
+      renderTwin();
+    } else if (b.matches('[data-learned]')) openTwinLearned();
+    else if (b.matches('[data-learn-now]')) {
+      b.disabled = true; b.textContent = 'Learning…';
+      try { twin.data = await api('/api/echo/style/refresh', { method: 'POST' }); renderTwin(); } finally { b.disabled = false; }
+    }
+  } catch (err) { toast(err.message, true); }
+});
+
+// ---- "What Twin learned": style versions with +/− diffs, undo, redo, pause
+function openTwinLearned() {
+  const panel = $('#twinPanel');
+  const d = twin.data;
+  const name = twinName();
+  const versions = d.style.versions; // newest first
+  const current = d.style.current?.version;
+  const lines = (arr, cls, sign) => (arr || []).map(l => `<div class="${cls}">${sign} ${esc(l.replace(/^[-*]\s+/, ''))}</div>`).join('');
+  panel.innerHTML = `<div class="files-head"><b>What ${esc(name)} learned</b><button class="ghost" data-close-learned aria-label="Close">✕</button></div>
+    <div class="files-list twin-versions">${versions.length ? versions.map(v => `<div class="twin-version${v.undone ? ' undone' : ''}">
+      <div class="small"><b>v${v.version}</b> · ${esc(relTime(v.at))}${v.basedOn ? ` · from ${v.basedOn} of your messages` : ''}${v.version === current ? ' <span class="pill safe">current</span>' : ''}</div>
+      ${lines(v.changes?.added, 'add', '+')}${lines(v.changes?.removed, 'del', '−')}
+      ${!(v.changes?.added?.length || v.changes?.removed?.length) ? '<div class="muted small">No changes</div>' : ''}
+      <div class="inline-form">${v.undone ? `<button class="ghost" data-redo="${v.version}">Redo v${v.version}</button>`
+        : v.version === current ? `<button class="ghost" data-undo="${v.version}">Undo v${v.version}</button>`
+        : `<button class="ghost" data-back="${v.version}">Go back to v${v.version}</button>`}</div>
+    </div>`).join('') : `<p class="muted small">Nothing learned yet. ${esc(name)} learns from every ${d.style.every} messages you send.</p>`}
+    <label class="check small"><input type="checkbox" data-learned-pause${d.paused ? ' checked' : ''}> Pause learning (your rules still apply)</label></div>`;
+  panel.hidden = false;
+}
+TOAST_ACTIONS.twinRedo = a => api('/api/echo/style/redo', { method: 'POST', body: JSON.stringify({ version: a.v }) }).then(r => { twin.data = r; renderTwin(); if (!$('#twinPanel').hidden) openTwinLearned(); });
+$('#twinPanel').addEventListener('click', async e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.matches('[data-close-learned]')) { $('#twinPanel').hidden = true; return; }
+  const d = twin.data;
+  try {
+    if (b.dataset.undo || b.dataset.back) {
+      // Undo every live version newer than the one to go back to.
+      const target = b.dataset.back ? Number(b.dataset.back) : null;
+      const undo = d.style.versions.filter(v => !v.undone && (target === null ? v.version === Number(b.dataset.undo) : v.version > target));
+      for (const v of undo) twin.data = await api('/api/echo/style/undo', { method: 'POST', body: JSON.stringify({ version: v.version }) });
+      const now = twin.data.style.current?.version;
+      actionToast(`${twinName()}'s style is back to ${now ? `v${now}` : 'nothing learned'}.`, undo.length === 1 ? [{ label: 'Redo', act: 'twinRedo', v: undo[0].version }] : []);
+    } else if (b.dataset.redo) twin.data = await api('/api/echo/style/redo', { method: 'POST', body: JSON.stringify({ version: Number(b.dataset.redo) }) });
+    renderTwin();
+    openTwinLearned();
+  } catch (err) { toast(err.message, true); }
+});
+$('#twinPanel').addEventListener('change', async e => {
+  if (!e.target.matches('[data-learned-pause]')) return;
+  try { await setTwinSettings({ paused: e.target.checked }); renderTwin(); } catch (err) { toast(err.message, true); }
+});
+
 (async function init() {
   await loadConfig();
   await loadProjects();
   await refreshRoles();
   loadPendingApprovals().catch(() => {});
+  await loadTwin();
   api('/api/memory').then(d => { mem.data = d; updateMemoryBadge(d); }).catch(() => {});
   const saved = localStorage.getItem('crew.role');
   state.current = state.byId[saved] ? saved : 'chief-of-staff';

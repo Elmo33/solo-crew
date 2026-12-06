@@ -1,4 +1,5 @@
 // Echo Phase 1 (backend): reviews a specialist's final reply the way Saba would.
+// User-facing name: Twin (ECHO_NAME). Code and data keep "echo".
 //
 // Hard rules (spec-founder-twin.md), enforced here in code:
 //  1. Advisory only: Echo's model calls have no tools (capture.js sdkModel).
@@ -12,7 +13,7 @@
 //  7. At most 2 rounds: one automatic revision, then it goes to Saba.
 const { ECHO_NAME } = require('../decision-log');
 const { EchoStore, STYLE_EVERY } = require('./store');
-const { forcedEscalation, STEERING } = require('./classify');
+const { forcedEscalation, STEERING, FORCED_OFF_ROLES } = require('./classify');
 const review = require('./review');
 
 const MAX_ROUNDS = 2;
@@ -113,7 +114,8 @@ class Echo {
   // Called for each message Saba sends; refreshes the style profile every STYLE_EVERY.
   noteFounderMessage() {
     const due = this.store.noteFounderMessage();
-    if (due && this.store.settings().enabled && this.model && !this.styleRunning) {
+    const st = this.store.settings();
+    if (due && st.enabled && !st.paused && this.model && !this.styleRunning) {
       this.styleRunning = this.refreshStyle().catch(e => console.error(`${ECHO_NAME} style refresh: ${e.message}`)).finally(() => { this.styleRunning = null; });
     }
     return due;
@@ -140,6 +142,12 @@ class Echo {
     });
     return this.store.filterPersonality(draft);
   }
+  // First name from founder.md ("**Name & location / time zone:** Saba M…"), for "Saba's twin".
+  managerName() {
+    const line = this.safeRead('founder.md').match(/\*\*Name[^*]*:\*\*\s*([^\n,]+)/i)?.[1] || '';
+    const first = line.trim().split(/\s+/)[0] || '';
+    return /^(TODO|-|—)?$/i.test(first) ? '' : first.replace(/[^\p{L}\p{M}'-]/gu, '').slice(0, 30);
+  }
   safeRead(rel) { try { return this.brain.read(rel) || ''; } catch { return ''; } }
 
   // ------------------------------------------------------ founder actions
@@ -154,7 +162,8 @@ class Echo {
   summary() {
     const s = this.store.settings();
     return {
-      name: ECHO_NAME, enabled: s.enabled, roles: s.roles, notify: s.notify, ready: !this.store.personalityEmpty(),
+      name: ECHO_NAME, managerName: this.managerName(), enabled: s.enabled, roles: s.roles, notify: s.notify, paused: s.paused,
+      forcedOff: [...FORCED_OFF_ROLES], ready: !this.store.personalityEmpty(),
       modelAvailable: Boolean(this.model), personality: this.store.personality(),
       style: { current: this.store.style(), versions: this.store.styleVersions().reverse(), every: STYLE_EVERY, seen: s.seen },
       needsYou: this.store.needsYou(), agreement: this.store.agreement(),

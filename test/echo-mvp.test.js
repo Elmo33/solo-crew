@@ -86,6 +86,33 @@ test('style profile: versioned, undoable, private-filtered, never touches the ru
   assert.strictEqual(store.style().version, v1.version);
   assert.ok(store.styleVersions().find(v => v.version === 2).undone);
   assert.deepStrictEqual(store.personality().rules, ['Rule A']);
+  store.redoStyle(v2.version);
+  assert.strictEqual(store.style().version, v2.version, 'redo brings the undone version back');
+  assert.ok(!store.styleVersions().find(v => v.version === 2).undone);
+  store.undoStyle(v2.version);
+  assert.strictEqual(store.style().version, v1.version, 'undo after redo works again');
+  assert.strictEqual(store.styleVersions().length, 2, 'markers are not versions');
+});
+
+test('paused learning: no style refresh even when due', async () => {
+  const { echo, store, brain, calls } = setup({ answers: ['- x'] });
+  brain.saveConversation('engineer', { messages: [{ role: 'user', text: 'hi', from: 'founder', ts: '2026-12-06' }] });
+  store.savePersonality({ description: 'x', rules: [] });
+  store.updateSettings({ enabled: true, paused: true });
+  for (let i = 0; i < 25; i++) echo.noteFounderMessage();
+  await echo.styleRunning;
+  assert.strictEqual(calls.length, 0);
+  assert.strictEqual(echo.summary().paused, true);
+});
+
+test('summary: manager first name from founder.md for "<name>\'s twin"; empty when unset', () => {
+  const { echo, brain } = setup();
+  fs.writeFileSync(brain.resolve('founder.md'), '# Founder\n- **Name & location / time zone:** TODO\n');
+  assert.strictEqual(echo.summary().managerName, '');
+  fs.writeFileSync(brain.resolve('founder.md'), '# Founder\n- **Name & location / time zone:** Saba Momtselidze, Europe/Madrid\n');
+  const s = echo.summary();
+  assert.strictEqual(s.managerName, 'Saba');
+  assert.deepStrictEqual(s.forcedOff.sort(), ['legal', 'security']);
 });
 
 test('Echo files live outside the brain', () => {
@@ -126,7 +153,7 @@ test('changes → one automatic revision → approve; changes twice → Needs yo
   const out = await a.echo.afterReply({ role: 'content', userText: 'draft', reply: 'long draft', annotate: v => notes.push(v.verdict), revise: async p => { revisions.push(p); return 'short draft'; } });
   assert.deepStrictEqual(out.map(v => v.verdict), ['changes', 'approve']);
   assert.strictEqual(revisions.length, 1);
-  assert.match(revisions[0], /Echo \(the founder's reviewer, not the founder\)[\s\S]*3 bullets/);
+  assert.match(revisions[0], /Twin \(the founder's reviewer, not the founder\)[\s\S]*3 bullets/);
   assert.deepStrictEqual(notes, ['changes', 'approve']);
 
   const b = setup({ answers: ['{"verdict":"changes","reason":"cut it","rule":""}', '{"verdict":"changes","reason":"still long","rule":""}'] });
@@ -209,7 +236,7 @@ test('API: setup, enable, Needs you, disagree, ask on demand', async () => {
   assert.strictEqual((await call(echo, brain, 'POST', '/api/echo/disagree', { id: v.id, founderVerdict: 'nope' })).status, 400);
   assert.strictEqual((await call(echo, brain, 'POST', '/api/echo/disagree', { id: v.id, founderVerdict: 'approve' })).data.agreement.agreed, 0);
   assert.strictEqual((await call(echo, brain, 'POST', '/api/echo/ask', { role: 'nobody' })).status, 404);
-  assert.strictEqual((await call(echo, brain, 'GET', '/api/echo')).data.name, 'Echo');
+  assert.strictEqual((await call(echo, brain, 'GET', '/api/echo')).data.name, 'Twin');
 });
 
 // ------------------------------------------------------------------- gate

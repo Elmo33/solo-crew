@@ -37,7 +37,7 @@ const { Config, INTEGRATION_TYPES, newToken, validateFolder } = require('./confi
 const { Projects, migrate, needsMigration, norm } = require('./projects');
 let { pickFolder, revealFolder } = require('./folder-picker');
 const { Approvals } = require('./approvals');
-const { DecisionLog } = require('./decision-log');
+const { DecisionLog, ECHO_NAME } = require('./decision-log');
 const { testVercel } = require('./vercel-tools');
 const attachments = require('./attachments');
 const { Memory } = require('./memory');
@@ -283,7 +283,7 @@ async function runBackfill() {
     let chunk = '';
     for (let i = st[r] || 0; i < msgs.length; i++) {
       const m = msgs[i];
-      chunk += `${m.role === 'user' ? (m.author === 'echo' ? 'ECHO (reviewer, not the founder)' : 'FOUNDER') : 'SPECIALIST'} (${(m.ts || '').slice(0, 10)}): ${m.text}\n\n`;
+      chunk += `${m.role === 'user' ? (m.author === 'echo' ? `${ECHO_NAME.toUpperCase()} (reviewer, not the founder)` : 'FOUNDER') : 'SPECIALIST'} (${(m.ts || '').slice(0, 10)}): ${m.text}\n\n`;
       if (chunk.length > 10000 || i === msgs.length - 1) { jobs.push({ role: r, text: chunk.slice(0, 14000), upTo: i + 1 }); chunk = ''; }
     }
   }

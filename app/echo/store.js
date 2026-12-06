@@ -58,15 +58,16 @@ class EchoStore {
   // ------------------------------------------------------------ settings
   settings() {
     const s = this.readJson('settings.json', {});
-    return { enabled: s.enabled === true, roles: s.roles || {}, notify: s.notify === true, seen: Number(s.seen) || 0 };
+    return { enabled: s.enabled === true, roles: s.roles || {}, notify: s.notify === true, paused: s.paused === true, seen: Number(s.seen) || 0 };
   }
-  updateSettings({ enabled, roles, notify } = {}) {
+  updateSettings({ enabled, roles, notify, paused } = {}) {
     const s = this.settings();
     if (enabled === true && this.personalityEmpty()) {
       throw Object.assign(new Error(`Write ${ECHO_NAME}'s personality first: a description or at least one rule.`), { code: 'EMPTY_PERSONALITY' });
     }
     if (enabled !== undefined) s.enabled = Boolean(enabled);
     if (notify !== undefined) s.notify = Boolean(notify);
+    if (paused !== undefined) s.paused = Boolean(paused);
     if (roles && typeof roles === 'object') {
       for (const [r, v] of Object.entries(roles)) {
         if (!/^[a-z0-9-]{1,40}$/.test(r)) continue;
@@ -123,11 +124,13 @@ class EchoStore {
   }
 
   // -------------------------------------------------------- style profile
-  // Versions are append-only. Undo appends an "undo" marker; current() skips undone ones.
+  // Versions are append-only. Undo/redo append markers; the last marker for a
+  // version wins. current() skips undone ones.
   styleVersions() {
     const all = this.lines('style.jsonl');
-    const undone = new Set(all.filter(v => v.undo).map(v => v.undo));
-    return all.filter(v => !v.undo).map(v => ({ ...v, undone: undone.has(v.version) }));
+    const undone = new Set();
+    for (const m of all) { if (m.undo) undone.add(m.undo); else if (m.redo) undone.delete(m.redo); }
+    return all.filter(v => !v.undo && !v.redo).map(v => ({ ...v, undone: undone.has(v.version) }));
   }
   style() { return this.styleVersions().filter(v => !v.undone).at(-1) || null; }
   saveStyle({ profile, basedOn }) {
@@ -151,6 +154,13 @@ class EchoStore {
     if (!v) throw new Error('unknown style version');
     if (v.undone) return this.style();
     this.append('style.jsonl', { undo: v.version, at: new Date().toISOString(), by: 'founder' });
+    return this.style();
+  }
+  redoStyle(version) {
+    const v = this.styleVersions().find(x => x.version === Number(version));
+    if (!v) throw new Error('unknown style version');
+    if (!v.undone) return this.style();
+    this.append('style.jsonl', { redo: v.version, at: new Date().toISOString(), by: 'founder' });
     return this.style();
   }
   // Counts founder messages; true when a style refresh is due.

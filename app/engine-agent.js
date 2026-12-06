@@ -14,6 +14,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { decide } = require('./gate');
+const { ECHO_NAME } = require('./decision-log');
 const { brainContext, handleBrainTool, normalizeRole, CONSULT_PROTOCOL, MEMORY_RULES } = require('./agents');
 const { Memory } = require('./memory');
 const { brainReadPolicy } = require('./attachments');
@@ -548,7 +549,7 @@ class AgentCrew {
       if (abort.signal.aborted || !convo.sessionId || !/session|resume|conversation/i.test(e.message)) throw e;
       // The saved session is gone (e.g. Claude Code data cleared): start a new
       // one with a short recap so the specialist keeps the thread.
-      const recap = convo.messages.slice(-8).map(m => `${m.role === 'user' ? (m.author === 'echo' ? 'Echo (reviewer, not the founder)' : 'Founder') : 'You'}: ${m.text.slice(0, 600)}`).join('\n\n');
+      const recap = convo.messages.slice(-8).map(m => `${m.role === 'user' ? (m.author === 'echo' ? `${ECHO_NAME} (reviewer, not the founder)` : 'Founder') : 'You'}: ${m.text.slice(0, 600)}`).join('\n\n');
       result = await this.run({ roleId, prompt: `(Earlier in this chat:)\n${recap}\n\n(New message:)\n${userText}${promptNote(this.brain, attachments)}`, record, emit, abort });
       result.cost = result.costTotal;
     }

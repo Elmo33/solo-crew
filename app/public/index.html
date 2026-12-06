@@ -35,6 +35,7 @@
       <button id="brainBtn" class="ghost">🧠 Company brain</button>
       <button id="memoryBtn" class="ghost">🧩 Shared memory <span id="memoryBadge" class="badge" hidden></span></button>
       <button id="integrationsBtn" class="ghost">🔌 Integrations &amp; access</button>
+      <button id="twinBtn" class="ghost">◐ Twin</button>
       <div class="help-wrap">
         <button id="helpBtn" class="ghost" aria-haspopup="menu">❔ Help</button>
         <div id="helpMenu" class="project-menu help-menu" role="menu" hidden>
@@ -58,6 +59,7 @@
             <p id="roleTagline" class="muted small"></p>
           </div>
         </div>
+        <button id="twinPill" class="ghost twin-pill" title="Your twin reviews this specialist's replies. Click for what needs you." hidden></button>
         <button id="inboxBtn" class="ghost" title="Open tasks handed to this specialist" hidden>📥<span id="inboxBtnCount"></span><span class="hide-mobile">Inbox</span></button>
         <button id="filesBtn" class="ghost" title="Files shared with or saved by this specialist" aria-label="Files">📁<span class="hide-mobile">Files</span></button>
         <button id="renameChatBtn" class="ghost icon-only" title="Rename this chat" aria-label="Rename this chat" hidden>✎</button>
@@ -183,6 +185,21 @@
         <button id="backBtn3" class="ghost">Back to chat</button>
       </header>
       <div id="memoryBody" class="settings"></div>
+    </section>
+    <section id="twinView" hidden>
+      <header class="chat-head">
+        <button class="ghost icon-btn menu-btn" aria-label="Show specialists">☰</button>
+        <div class="who">
+          <span class="head-avatar twin-head">◐</span>
+          <div>
+            <h1 id="twinTitle">Twin</h1>
+            <p id="twinSub" class="muted small">Reviews specialists' replies the way you would.</p>
+          </div>
+        </div>
+        <span id="twinSaved" class="muted small" aria-live="polite"></span>
+      </header>
+      <div id="twinBody" class="settings"></div>
+      <aside id="twinPanel" class="files-panel twin-panel" hidden aria-label="What your twin learned"></aside>
     </section>
     <section id="integrationsView" hidden>
       <header class="chat-head">
