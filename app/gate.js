@@ -94,6 +94,17 @@ function short(s, n = 140) { s = String(s ?? ''); return s.length > n ? s.slice(
  */
 function decide(tool, input = {}, ctx) {
   const d = decideInner(tool, input, ctx);
+  // Full autonomy (Integrations & access): no approval cards at all. What would
+  // have been a card is allowed and handed back as `card` so the engine can log
+  // it ("auto (full autonomy)"). Hard blocks (secrets files, tools a role
+  // doesn't have, read-only consults, read-only folders) still apply.
+  if (ctx.fullAutonomy && (d.decision === 'ask' || d.autonomyOk)) {
+    const card = { ...d, decision: 'ask' };
+    delete card.autonomyOk;
+    if (ctx.project) card.project = { id: ctx.project.id, name: ctx.project.name };
+    return { decision: 'allow', auto: true, card };
+  }
+  delete d.autonomyOk;
   if (d.decision === 'ask' && ctx.project) {
     d.project = { id: ctx.project.id, name: ctx.project.name };
     d.summary = `[${ctx.project.name || ctx.project.id}] ${d.summary}`;
@@ -135,7 +146,12 @@ function decideInner(tool, input, ctx) {
     }
     // Everything else under ~/.solo-crew: other projects, backups, .history of
     // other projects, WHERE.md. Never through normal file tools.
-    if (inside(p, ctx.dataRoot)) return { decision: 'deny', reason: 'that is solo-crew data outside this project; agents only see the active project' };
+    if (inside(p, ctx.dataRoot)) {
+      return {
+        decision: 'deny', reason: 'that is solo-crew data outside this project; agents only see the active project',
+        autonomyOk: !writing, risk: 'danger', summary: `Read solo-crew data: ${short(p, 100)}`, detail: p,
+      };
+    }
     // The system temp folder is everyone's scratch space (logs, test output).
     if (tempsOf(ctx).some(r => inside(p, r))) {
       return writing && ctx.consult ? { decision: 'deny', reason: 'consulted colleagues are read-only' } : { decision: 'allow' };

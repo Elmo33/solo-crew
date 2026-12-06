@@ -24,6 +24,7 @@ test('agent engine: gate, approvals, consults, memory and session resume', { tim
   const brain = new Brain(path.join(tmp, 'brain'), path.join(ROOT, 'templates', 'company'));
   brain.seed();
   const config = new Config(path.join(tmp, 'cfg'));
+  config.setFullAutonomy(false); // this test is about approval cards
   config.setRoleAccess('engineer', { folders: [{ path: repo, write: true }], commands: true });
   const ws = path.join(brain.root, 'files', 'engineer');
 

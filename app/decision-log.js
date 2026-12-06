@@ -54,9 +54,10 @@ class DecisionLog {
 
   // One approval card, as the founder (or a timeout/abort) resolved it.
   // how: 'founder' (clicked in the UI) | 'timeout' | 'aborted'
+  //    | 'auto' (full autonomy was on: no card was shown, outcome "auto (full autonomy)")
   recordApproval({ at, role, tool, request = {}, decision, how, unattended = false }) {
     if (!FOUNDER_DECISIONS.includes(decision)) throw new Error('bad decision');
-    if (!['founder', 'timeout', 'aborted'].includes(how)) throw new Error('bad how');
+    if (!['founder', 'timeout', 'aborted', 'auto'].includes(how)) throw new Error('bad how');
     return this.append(this.approvalsFile, {
       v: 1,
       at: at || new Date().toISOString(),
@@ -71,6 +72,7 @@ class DecisionLog {
       unattended: Boolean(unattended),
       decision,
       how,
+      outcome: how === 'auto' ? 'auto (full autonomy)' : undefined,
       by: how === 'founder' ? 'founder' : 'system',
     });
   }

@@ -611,6 +611,7 @@ $('#main').addEventListener('click', () => document.body.classList.remove('nav-o
 // ------------------------------------------------------------- config
 async function loadConfig() {
   const c = state.config = await api('/api/config');
+  setAutonomyPill(c.fullAutonomy);
   $('#providerInfo').innerHTML = c.engine === 'agent'
     ? `Running on Claude (${esc(c.auth?.startsWith('API') ? 'API key' : 'your Claude login')})`
     : `Running on ${esc(c.provider)}, model <code>${esc(c.model)}</code>`;
@@ -1736,6 +1737,7 @@ function handleLiveEvent(ev) {
     showApproval(ev);
     desktopNotify(`${state.byId[ev.role]?.title || ev.role} needs your approval`, ev.summary || ev.tool);
   } else if (ev.type === 'approval_done') closeApproval(ev.id);
+  else if (ev.type === 'autonomy') setAutonomyPill(ev.on);
   else if (ev.type === 'project') {
     if (ev.project?.id !== state.projects?.active) { toast(`Switched to ${ev.project?.name} in another window; reloading…`); setTimeout(() => location.reload(), 1200); }
   } else if (ev.type === 'alert') {
@@ -2053,9 +2055,25 @@ function integrationForm({ type, existing }) {
   </form>`;
 }
 
+// ---- Full autonomy: the master switch for approval cards
+function setAutonomyPill(on) {
+  if (state.config) state.config.fullAutonomy = Boolean(on);
+  $('#autonomyPill').hidden = !on;
+}
+$('#autonomyPill').addEventListener('click', () => openIntegrations('access'));
+function autonomyCard() {
+  const on = Boolean(state.config?.fullAutonomy);
+  return `<div class="form-card autonomy-card">
+    <label class="check"><input type="checkbox" data-autonomy${on ? ' checked' : ''}> <b>Full autonomy (no approval cards)</b></label>
+    <p class="muted small">${on
+      ? 'On: every specialist, in every project, acts without asking you. Nothing waits for a click. Each action that would have asked is still written to the Echo approvals log. <code>.env</code> files and keys stay blocked for the file tools.'
+      : 'Off: specialists ask before risky actions (see below).'}</p>
+  </div>`;
+}
+
 function accessView(d) {
   const groups = groupedRoles();
-  return `<p class="intro">Specialists work on their own: in folders set to edit they change files and run any command without asking. You are only asked before something could harm your computer outside the project (deleting or overwriting files elsewhere, system settings) or touch secrets. <code>.env</code> files, keys and credentials are always blocked.</p>
+  return `${autonomyCard()}<p class="intro">Specialists work on their own: in folders set to edit they change files and run any command without asking. You are only asked before something could harm your computer outside the project (deleting or overwriting files elsewhere, system settings) or touch secrets. <code>.env</code> files, keys and credentials are always blocked.</p>
     <div class="list">${Object.values(groups).flat().map(r => accessRow(r, d)).join('')}</div>`;
 }
 function accessRow(r, d) {
@@ -2076,7 +2094,7 @@ function accessRow(r, d) {
           <label class="check small"><input type="checkbox" data-write="${i}"${f.write ? ' checked' : ''}> Can edit</label>
           <button class="link" data-unlink="${i}">Remove</button></div>`).join('') || '<div class="muted small">No folders linked.</div>'}
       <div class="folder-add"><input type="text" placeholder="Full path, e.g. C:\\Users\\you\\code\\my-app or /home/you/my-app" data-newfolder aria-label="Folder path for ${esc(r.title)}"><button class="ghost" data-link>Link folder</button></div>
-      <label class="check"><input type="checkbox" data-commands${a.commands ? ' checked' : ''}> Can run commands (you approve each one)</label>
+      <label class="check"><input type="checkbox" data-commands${a.commands ? ' checked' : ''}> Can run commands${state.config?.fullAutonomy ? '' : ' (risky ones ask you first)'}</label>
       <div class="sub-head">Services</div>
       <div class="small">${ints.length ? ints.map(i => `${i.icon} ${esc(i.name)}${i.readonly ? ' (read-only)' : ''}`).join(', ') : '<span class="muted">None.</span>'} <button class="link" data-goto="connections">Change in Connections</button></div>
       <div class="access-status" role="alert"></div>
@@ -2180,6 +2198,15 @@ $('#integrationsBody').addEventListener('toggle', e => {
 $('#integrationsBody').addEventListener('change', async e => {
   const picker = e.target.closest('[data-picker]');
   if (picker) { updatePickerCount(picker); return; }
+  if (e.target.matches('[data-autonomy]')) {
+    try {
+      const r = await api('/api/autonomy', { method: 'PUT', body: JSON.stringify({ on: e.target.checked }) });
+      setAutonomyPill(r.on);
+      toast(r.on ? 'Full autonomy on: no more approval cards' : 'Full autonomy off: risky actions ask again');
+    } catch (err) { e.target.checked = !e.target.checked; toast(err.message); }
+    renderIntegrations();
+    return;
+  }
   const row = e.target.closest('[data-role-access]');
   if (!row) return;
   const role = row.dataset.roleAccess;

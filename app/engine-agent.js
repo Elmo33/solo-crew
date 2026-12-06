@@ -281,6 +281,8 @@ class AgentCrew {
       integrations: gateIntegrations(integrations),
       grants: this.config.grants(roleId),
       brainReadPolicy: abs => brainReadPolicy(this.brain, roleId, abs),
+      // Read on every call, never cached: flipping the switch reaches running chats.
+      fullAutonomy: Boolean(this.config.fullAutonomy?.()),
     });
 
     const approved = new Set(); // signatures the founder approved in this run
@@ -295,6 +297,7 @@ class AgentCrew {
       const label = labelFor(t, i, cwd);
       if (d.decision === 'allow') {
         approved.add(sig(t, i));
+        if (d.auto) this.approvals.recordAuto?.({ role: roleId, tool: t, request: d.card, unattended });
         if (label) record({ type: 'tool', role: roleId, label, consult: Boolean(consult) });
         return allow();
       }

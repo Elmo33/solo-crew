@@ -413,6 +413,7 @@ const server = http.createServer(async (req, res) => {
         engine: ENGINE, provider: provider.name, model: provider.model, configured: provider.configured,
         missing: provider.configured ? null : provider.missing, auth: provider.auth || null,
         brain: brain.root, dataRoot: HOME, configDir: config.dir, unfilled: brain.isUnfilled(), project,
+        fullAutonomy: config.fullAutonomy(),
       });
     }
 
@@ -700,6 +701,18 @@ const server = http.createServer(async (req, res) => {
       const { ids } = await readBody(req);
       saveAlerts(loadAlerts().map(a => (!ids || ids.includes(a.id) ? { ...a, read: true } : a)));
       return send(res, 200, { ok: true });
+    }
+
+    // ---- full autonomy: the master switch for approval cards (all projects, all roles)
+    if (p === '/api/autonomy') {
+      if (req.method === 'GET') return send(res, 200, { on: config.fullAutonomy() });
+      if (req.method === 'PUT') {
+        const { on } = await readBody(req);
+        if (typeof on !== 'boolean') return send(res, 400, { error: 'on must be true or false' });
+        const now = config.setFullAutonomy(on);
+        broadcast({ type: 'autonomy', on: now });
+        return send(res, 200, { on: now });
+      }
     }
 
     // ---- settings: daily AI budget and model per specialist

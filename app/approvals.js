@@ -38,6 +38,13 @@ class Approvals {
     });
   }
 
+  // Full autonomy was on, so no card was shown: keep the audit trail anyway.
+  // Never resolves a pending card and never counts as the founder's click.
+  recordAuto({ role, tool, request, unattended = false }) {
+    try { this.log()?.recordApproval({ role, tool, request, decision: 'allow', how: 'auto', unattended }); }
+    catch (e) { console.error(`approval log: ${e.message}`); }
+  }
+
   // The founder's click. Called only from the /api/approvals/:id endpoint.
   answer(id, decision) {
     const p = this.pending.get(id);

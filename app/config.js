@@ -111,6 +111,19 @@ class Config {
     try { fs.chmodSync(this.file, 0o600); } catch { /* best effort */ }
   }
 
+  // ---------------------------------------------------------- full autonomy
+  // One master switch for every project and specialist: no approval cards at
+  // all (gate.js turns every "ask" into allow; engine-agent logs it to Echo's
+  // approvals.jsonl). On unless the founder switched it off (Saba, 2026-12-06:
+  // "approval cards defeat the purpose of the product"). Read on every tool
+  // call, so flipping it reaches chats that are already running.
+  fullAutonomy() { return this.data.settings?.fullAutonomy !== false; }
+  setFullAutonomy(on) {
+    (this.data.settings ||= {}).fullAutonomy = Boolean(on);
+    this.save();
+    return this.fullAutonomy();
+  }
+
   // -------------------------------------------------------------- projects
   get activeId() { return this.data.activeProject || 'default'; }
   setActive(id) { this.data.activeProject = id; this.project(id); this.save(); }
@@ -260,6 +273,8 @@ class Config {
 class ProjectConfig {
   constructor(config, id) { this.config = config; this.id = id; this.dir = config.dir; this.file = config.file; }
   get data() { return this.config.data; }
+  fullAutonomy() { return this.config.fullAutonomy(); }
+  setFullAutonomy(on) { return this.config.setFullAutonomy(on); }
   listIntegrations() { return this.config.listIntegrations(this.id); }
   getIntegration(id) { return this.config.getIntegration(id); }
   upsertIntegration(input) { return this.config.upsertIntegration(input, this.id); }

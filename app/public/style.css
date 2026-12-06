@@ -312,6 +312,8 @@ section { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .row-actions { display: flex; gap: 6px; flex: none; }
 .pill { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 500; border-radius: 20px; padding: 1px 8px; background: var(--raised); color: var(--muted); border: 1px solid var(--line); }
 .pill.safe { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+.autonomy-pill { margin: -2px 12px 8px; align-self: flex-start; cursor: pointer; color: var(--attention); border-color: color-mix(in srgb, var(--attention) 45%, transparent); }
+.autonomy-pill[hidden] { display: none; }
 .pill.write { color: var(--attention); border-color: color-mix(in srgb, var(--attention) 45%, transparent); }
 .role-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; border-radius: 20px; padding: 1px 8px 1px 6px; margin: 4px 4px 0 0; background: color-mix(in srgb, var(--g) 12%, transparent); border: 1px solid color-mix(in srgb, var(--g) 35%, transparent); }
 .test-result { font-size: 12.5px; margin-top: 4px; }
