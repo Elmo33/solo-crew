@@ -1373,81 +1373,115 @@ async function openToday() {
   document.body.classList.remove('nav-open');
   await renderToday();
 }
+// Today: three calm blocks (Needs you, Open tasks, one line of AI usage), one
+// line per item (click a line for the full text), everything else folded
+// under "More" and remembered closed/open per section.
+const TODAY_MORE_KEY = 'crew.today.more';
+const todayMoreOpen = new Set(JSON.parse(localStorage.getItem(TODAY_MORE_KEY) || '[]'));
+const TASKS_SHOWN = 6;
 async function renderToday() {
   const d = await api('/api/today');
   state.today = d;
   updateTodayBadge(d);
-  const att = d.approvals.length + d.alerts.length + d.due.length;
-  const card = (title, count, body, cls = '') => `<div class="dash-card ${cls}"><h3>${title}${count !== null ? `<span class="count">${count}</span>` : ''}</h3>${body}</div>`;
-  const list = (items, empty) => items.length ? `<ul>${items.join('')}</ul>` : `<div class="empty-line">${empty}</div>`;
-  const approvalsCard = card('✋ Waiting for your approval', d.approvals.length, list(d.approvals.map(a =>
-    `<li><span class="grow">${roleChip(a.role)} ${esc(a.summary || a.tool)}${a.unattended ? ' <span class="pill">automation</span>' : ''}</span><button class="ghost" data-approval="${esc(a.id)}">Review</button></li>`), 'Nothing waiting.'), d.approvals.length ? 'attention' : '');
-  const alertsCard = card('🔔 Alerts', d.alerts.length, list(d.alerts.slice(0, 8).map(a =>
-    `<li><span class="grow">${a.urgent ? '🔴 ' : ''}<b>${esc(a.title)}</b>${a.message ? `<br><span class="muted small">${esc(a.message)}</span>` : ''}<br><span class="muted small">${roleChip(a.role)} ${ago(a.at)}</span></span></li>`), 'No new alerts.')
-    + (d.alerts.length ? '<div class="inline-form"><button class="ghost" data-read-alerts>Mark all read</button></div>' : ''), d.alerts.length ? 'attention' : '');
-  const dueCard = card('📅 Follow-ups due', d.due.length, list(d.due.map(i =>
-    `<li><span class="grow"><b>${esc(i.name)}</b> <span class="muted small">${esc(i.stage)}, due ${esc(i.followUp)}</span>${i.next ? `<br><span class="small">${esc(i.next)}</span>` : ''}</span></li>`), `Nothing due. ${d.pipeline} open in the pipeline.`), d.due.length ? 'attention' : '');
-  const inboxCard = card('📥 Open tasks', d.inbox.length, list(d.inbox.slice(0, 8).map(t =>
-    `<li><span class="grow">${roleChip(t.role)} <span class="small">${esc(t.text)}</span>${t.from ? `<br><span class="muted small">from ${esc(state.byId[t.from]?.title || t.from)}${t.date ? `, ${esc(t.date)}` : ''}</span>` : ''}</span><button class="ghost" data-open-inbox="${esc(t.role)}">Open</button></li>`), 'No open tasks in any inbox.')
-    + (d.inbox.length > 8 ? `<div class="muted small">+${d.inbox.length - 8} more. Click a role's badge in the sidebar to see all.</div>` : ''));
-  const metricsHtml = d.metrics.length ? `<div class="dash-grid">${d.metrics.slice(0, 12).map(m => {
+  const need = d.approvals.length + d.alerts.length + d.due.length;
+  $('#todaySub').textContent = `${new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })} · ${need ? `${need} thing${need > 1 ? 's' : ''} need you` : 'nothing needs you'}`;
+  const who = id => { const r = state.byId[id]; return `<span class="t-who" title="${esc(r?.title || id)}">${r ? `${r.icon} ${esc(r.title)}` : esc(id)}</span>`; };
+  // one row: who · text (ellipsis; click to see it whole) · muted meta · action
+  const row = ({ role, text, full = '', meta = '', action = '', cls = '' }) =>
+    `<li class="t-row ${cls}">${role ? who(role) : ''}<span class="t-text" tabindex="0" title="Click to read it all"><span class="t-short">${text}</span>${full ? `<span class="t-full">${full}</span>` : ''}</span>${meta ? `<span class="t-meta">${meta}</span>` : ''}${action}</li>`;
+  const block = (title, count, rows, empty) => `<section class="t-block"><h2>${title}${count ? ` <span class="t-count">${count}</span>` : ''}</h2>${rows.length ? `<ul class="t-list">${rows.join('')}</ul>` : `<p class="t-empty">${empty}</p>`}</section>`;
+
+  const needRows = [
+    ...d.approvals.map(a => row({ role: a.role, text: `${esc(a.summary || a.tool)}${a.unattended ? ' · automation' : ''}`, action: `<button class="ghost" data-approval="${esc(a.id)}">Review</button>`, cls: 'urgent' })),
+    ...d.alerts.map(a => row({ role: a.role, text: `${a.urgent ? '🔴 ' : ''}${esc(a.title)}`, full: a.message ? esc(a.message) : '', meta: ago(a.at) })),
+    ...d.due.map(i => row({ text: `📅 ${esc(i.name)}${i.next ? ` · ${esc(i.next)}` : ''}`, meta: `due ${esc(i.followUp)}` })),
+  ];
+  const needBlock = block('Needs you', need, needRows, 'Nothing right now.')
+    .replace('</section>', d.alerts.length ? '<div class="t-foot"><button class="link" data-read-alerts>Mark alerts read</button></div></section>' : '</section>');
+
+  const taskRows = d.inbox.map((t, i) => row({
+    role: t.role, text: esc(t.text),
+    meta: `${t.from ? esc(state.byId[t.from]?.title || t.from) : ''}${t.date ? ` · ${esc(t.date.slice(5))}` : ''}`,
+    action: `<button class="ghost" data-open-inbox="${esc(t.role)}">Open</button>`,
+    cls: i >= TASKS_SHOWN ? 'extra' : '',
+  }));
+  const tasksBlock = block('Open tasks', d.inbox.length, taskRows, 'No open tasks.')
+    .replace('</section>', d.inbox.length > TASKS_SHOWN ? `<div class="t-foot"><button class="link" data-more-tasks>Show all ${d.inbox.length}</button></div></section>` : '</section>');
+
+  const u = d.usage;
+  const usageLine = `<p class="t-usage">AI usage: <b>${money(u.today)}</b> today${u.budget ? ` of ${money(u.budget)}` : ''} · ${money(u.month)} this month · <button class="link" data-open-settings>Budget and models</button></p><div id="settingsBox" hidden></div>`;
+
+  // ---- folded sections
+  const more = (key, title, count, body) => `<details class="t-more" data-more="${key}"${todayMoreOpen.has(key) ? ' open' : ''}><summary>${title}${count !== null && count !== undefined ? ` <span class="t-count">${count}</span>` : ''}</summary><div class="t-more-body">${body}</div></details>`;
+  const simple = (items, empty) => items.length ? `<ul class="t-list">${items.join('')}</ul>` : `<p class="t-empty">${empty}</p>`;
+  const metricsHtml = (d.metrics.length ? `<div class="dash-grid">${d.metrics.slice(0, 12).map(m => {
     const up = m.change > 0, down = m.change < 0;
     return `<div class="dash-card metric-card" data-group="Product"><h3>${esc(m.name)}<span class="count">${ago(m.latestAt)}</span></h3>
       <div class="big-number">${fmtNum(m.latest, m.unit)}</div>
       ${m.change !== null ? `<div class="delta ${up ? 'up' : down ? 'down' : ''}">${up ? '▲' : down ? '▼' : '■'} ${fmtNum(Math.abs(m.change), m.unit)} ${esc(m.changeLabel)}</div>` : '<div class="delta muted">first value</div>'}
       ${sparkline(m.series)}</div>`;
-  }).join('')}</div>` : `<div class="form-card"><p class="muted small">No numbers yet. Turn on the <b>Daily numbers</b> automation, ask a specialist to "record our signups", or add one here.</p></div>`;
-  const u = d.usage;
+  }).join('')}</div>` : '<p class="t-empty">No numbers yet.</p>')
+    + '<div class="inline-form" id="addMetricForm"><input name="name" placeholder="Metric, e.g. Signups" aria-label="Metric name"><input name="value" placeholder="Value" inputmode="decimal" aria-label="Value" size="8"><input name="unit" placeholder="Unit" size="6" aria-label="Unit"><button class="ghost" data-add-metric>Record</button></div>';
   const maxDay = Math.max(...u.days.map(x => x.cost), 0.0001);
-  const spendCard = card('💳 AI spend', null, `
-    <div class="big-number">${money(u.today)}<span class="muted small"> today${u.budget ? ` of ${money(u.budget)}` : ''}</span></div>
-    <div class="muted small">${money(u.month)} this month${Object.keys(u.byRole).length ? `, most on ${esc(state.byId[Object.entries(u.byRole).sort((a, b) => b[1] - a[1])[0][0]]?.title || Object.entries(u.byRole).sort((a, b) => b[1] - a[1])[0][0])}` : ''}</div>
-    <div class="bars" title="Last 30 days">${u.days.map((x, i) => `<span class="${i === u.days.length - 1 ? 'today' : ''}" style-h="${Math.round((x.cost / maxDay) * 100)}" title="${x.day}: ${money(x.cost)}"></span>`).join('')}</div>
-    <div class="inline-form"><button class="ghost" data-open-settings>Budget and models</button></div>
-    <div id="settingsBox" hidden></div>`);
-  const autoCard = card('⏱ Automations', d.automations.length, list(d.automations.slice(0, 6).map(a =>
-    `<li><span class="status-dot ${a.running ? 'ok' : a.lastStatus === 'error' ? 'error' : a.enabled ? 'ok' : 'idle'}"></span><span class="grow"><b>${esc(a.name)}</b> <span class="muted small">${a.running ? 'running now' : a.enabled ? (a.nextRunAt ? `next ${new Date(a.nextRunAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : 'ended') : 'paused'}</span></span></li>`),
-    'None yet. Start with the Morning brief.') + '<div class="inline-form"><button class="ghost" data-goto-auto>Manage</button></div>');
-  const runsCard = card('🧾 What the team did', d.runs.length, list(d.runs.slice(0, 6).map(r =>
-    `<li><span class="status-dot ${r.status}"></span><span class="grow"><button class="link" data-open-thread="${esc(r.role)}|${esc(r.thread)}">${esc(r.name)}</button> <span class="muted small">${ago(r.at)}</span><br><span class="small">${esc(r.summary.slice(0, 160))}</span></span></li>`), 'No automation runs yet.'));
+  const spendHtml = `<div class="bars" title="Last 30 days">${u.days.map((x, i) => `<span class="${i === u.days.length - 1 ? 'today' : ''}" style-h="${Math.round((x.cost / maxDay) * 100)}" title="${x.day}: ${money(x.cost)}"></span>`).join('')}</div>
+    <p class="t-empty">Last 30 days${Object.keys(u.byRole).length ? `. Most on ${esc(state.byId[Object.entries(u.byRole).sort((a, b) => b[1] - a[1])[0][0]]?.title || Object.entries(u.byRole).sort((a, b) => b[1] - a[1])[0][0])}` : ''}.</p>`;
+  const autoHtml = simple(d.automations.map(a => row({
+    text: `<span class="status-dot ${a.running ? 'ok' : a.lastStatus === 'error' ? 'error' : a.enabled ? 'ok' : 'idle'}"></span> ${esc(a.name)}`,
+    meta: a.running ? 'running' : a.enabled ? (a.nextRunAt ? new Date(a.nextRunAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : 'ended') : 'paused',
+  })), 'None yet.') + '<div class="t-foot"><button class="link" data-goto-auto>Manage automations</button></div>';
+  const runsHtml = simple(d.runs.slice(0, 8).map(r => row({
+    role: r.role, text: `<button class="link" data-open-thread="${esc(r.role)}|${esc(r.thread)}">${esc(r.name)}</button> ${esc(r.summary.slice(0, 160))}`, meta: ago(r.at),
+  })), 'No automation runs yet.');
+  const factsHtml = simple(d.newFacts.map(f => row({ role: f.role, text: esc(f.text) })), 'Nothing new today.');
+  const decisionsHtml = simple((d.decisions || []).map(l => row({ text: esc(l.replace(/^- /, '')) })), 'No decisions yet.');
   const c = d.compliance;
   const files = c.docs.filter(x => x.doc !== 'due-diligence');
   const filled = files.filter(x => x.exists && !x.todo).length;
-  const complianceCard = card('🛡️ Ready for due diligence', `${c.checked}/${c.total}`, `
-    <div class="bars">${files.map(x => `<span class="${x.exists && !x.todo ? 'today' : ''}" style-h="${x.exists && !x.todo ? 100 : 25}" title="${esc(x.doc)}: ${x.todo ? `${x.todo} TODOs left` : 'filled in'}"></span>`).join('')}</div>
-    <div class="muted small">${filled} of ${files.length} compliance files filled in, ${c.checked} of ${c.total} checklist items done. Ask Legal to "go through the compliance kit with me".</div>
-    <div class="inline-form"><button class="ghost" data-open-brain-doc="compliance/policies.md">Policy versions</button><button class="ghost" data-open-brain-doc="compliance/due-diligence.md">Checklist</button></div>`);
+  const complianceHtml = `<p class="t-empty">${filled} of ${files.length} files filled in, ${c.checked} of ${c.total} checklist items done. Ask Legal to "go through the compliance kit with me".</p>
+    <div class="t-foot"><button class="link" data-open-brain-doc="compliance/policies.md">Policy versions</button> · <button class="link" data-open-brain-doc="compliance/due-diligence.md">Checklist</button></div>`;
   const lp = d.lawPack || {};
-  const lawCard = card('⚖️ Law library', lp.installed ? `${lp.count}/${lp.total}` : null, lp.running
-    ? `<div class="muted small">Downloading from the official sources… ${lp.progress ? `${lp.progress.done} of ${lp.progress.total}` : ''}</div>`
+  const lawHtml = lp.running
+    ? `<p class="t-empty">Downloading… ${lp.progress ? `${lp.progress.done} of ${lp.progress.total}` : ''}</p>`
     : lp.installed
-      ? `<div class="muted small">Official texts of ${lp.count} laws (EU, Spain, UK, US), searchable by every specialist. Checked ${ago(lp.oldest)}; refreshed automatically every month.${lp.failed?.length ? ` ${lp.failed.length} couldn't be downloaded last time.` : ''}</div>
-         <div class="inline-form"><button class="ghost" data-lawpack-update>Check for changes now</button><button class="ghost" data-open-brain-doc="legal/laws/INDEX.md">What's included</button></div>`
-      : `<div class="muted small">Download the official text of ${lp.total || 30}+ laws (GDPR, cookies, AI Act, Spanish data protection, LSSI, workers' statute, UK GDPR, FTC rules, CCPA…) so Legal answers from the law itself, offline, article by article. Free to reuse; takes a minute or two.</div>
-         <div class="inline-form"><button class="primary" data-lawpack-update>Download law library</button><button class="ghost" data-open-brain-doc="legal/library.md">Sources</button></div>`);
-  const learnedCard = card('🧠 Learned today', d.newFacts.length, list(d.newFacts.map(f =>
-    `<li><span class="grow small">${roleChip(f.role)} ${esc(f.text)}</span></li>`), 'Nothing new yet today.'));
-  $('#todayBody').innerHTML = `
-    <div class="tabs"><span class="muted small">${new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}. ${att ? `<b>${att} thing${att > 1 ? 's' : ''} need you.</b>` : 'Nothing needs you right now.'}</span>
-      ${'Notification' in window && Notification.permission === 'default' ? '<button class="ghost push-right" data-notify-perm>Turn on desktop notifications</button>' : ''}</div>
-    <div class="dash-grid">${approvalsCard}${alertsCard}${dueCard}${inboxCard}</div>
-    <h2>Key numbers</h2>
-    ${metricsHtml}
-    <div class="inline-form" id="addMetricForm"><input name="name" placeholder="Metric, e.g. Signups" aria-label="Metric name"><input name="value" placeholder="Value" inputmode="decimal" aria-label="Value" size="8"><input name="unit" placeholder="Unit (optional)" size="8" aria-label="Unit"><button class="ghost" data-add-metric>Record</button></div>
-    <h2>Team</h2>
-    <div class="dash-grid">${spendCard}${autoCard}${runsCard}${learnedCard}${complianceCard}${lawCard}</div>`;
+      ? `<p class="t-empty">${lp.count} laws, checked ${ago(lp.oldest)}${lp.failed?.length ? `, ${lp.failed.length} failed last time` : ''}.</p><div class="t-foot"><button class="link" data-lawpack-update>Check for changes</button> · <button class="link" data-open-brain-doc="legal/laws/INDEX.md">What's included</button></div>`
+      : `<p class="t-empty">Official texts of ${lp.total || 30}+ laws, so Legal answers from the law itself.</p><div class="t-foot"><button class="link" data-lawpack-update>Download law library</button></div>`;
+  const notifyLink = 'Notification' in window && Notification.permission === 'default' ? '<p class="t-usage"><button class="link" data-notify-perm>Turn on desktop notifications</button></p>' : '';
+
+  $('#todayBody').innerHTML = `<div class="today">
+    ${needBlock}
+    ${tasksBlock}
+    ${usageLine}
+    <div class="t-more-group">
+      ${more('numbers', 'Key numbers', d.metrics.length || null, metricsHtml)}
+      ${more('runs', 'What the team did', d.runs.length || null, runsHtml)}
+      ${more('facts', 'Learned today', d.newFacts.length || null, factsHtml)}
+      ${more('decisions', 'Recent decisions', null, decisionsHtml)}
+      ${more('automations', 'Automations', d.automations.length || null, autoHtml)}
+      ${more('spend', 'AI usage, last 30 days', null, spendHtml)}
+      ${more('compliance', 'Due diligence', `${c.checked}/${c.total}`, complianceHtml)}
+      ${more('laws', 'Law library', lp.installed ? `${lp.count}/${lp.total}` : null, lawHtml)}
+    </div>
+    ${notifyLink}
+  </div>`;
   // bar heights via CSSOM (no inline style attributes under the page's CSP)
   document.querySelectorAll('.bars span[style-h]').forEach(s => { s.style.height = `${Math.max(2, s.getAttribute('style-h'))}%`; });
-  document.querySelector('[data-notify-perm]')?.style.setProperty('margin-left', 'auto');
+  document.querySelectorAll('#todayBody details[data-more]').forEach(det => det.addEventListener('toggle', () => {
+    det.open ? todayMoreOpen.add(det.dataset.more) : todayMoreOpen.delete(det.dataset.more);
+    localStorage.setItem(TODAY_MORE_KEY, JSON.stringify([...todayMoreOpen]));
+  }));
 }
 function updateTodayBadge(d) {
   const n = d.approvals.length + d.alerts.length + d.due.length;
   $('#todayBadge').hidden = !n;
   $('#todayBadge').textContent = n;
 }
+$('#todayBody').addEventListener('keydown', e => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.t-text')) { e.preventDefault(); e.target.closest('.t-row').classList.toggle('open'); }
+});
 $('#todayBody').addEventListener('click', async e => {
   const t = e.target.closest('button');
-  if (!t) return;
+  if (!t) { e.target.closest('.t-text')?.closest('.t-row').classList.toggle('open'); return; }
+  if (t.matches('[data-more-tasks]')) { t.closest('.t-block').classList.add('show-all'); t.parentElement.remove(); return; }
   if (t.dataset.openInbox) return openInbox(t.dataset.openInbox);
   if (t.dataset.approval) { const a = state.today.approvals.find(x => x.id === t.dataset.approval); if (a) showApproval(a); return; }
   if (t.matches('[data-read-alerts]')) { await api('/api/alerts/read', { method: 'POST', body: JSON.stringify({}) }); return renderToday(); }

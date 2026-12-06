@@ -124,9 +124,13 @@ function broadcast(ev) {
 const alertsFile = path.join(config.dir, 'alerts.json');
 function loadAlerts() { try { return JSON.parse(fs.readFileSync(alertsFile, 'utf8')); } catch { return []; } }
 function saveAlerts(list) { fs.mkdirSync(config.dir, { recursive: true }); fs.writeFileSync(alertsFile, JSON.stringify(list.slice(-200), null, 2), { mode: 0o600 }); }
-function notify({ role, title, message = '', urgent = false }) {
+// Alerts live in one file for all projects; `project` says whose specialist
+// raised it. Alerts without one (law library updates, alerts from before
+// projects were scoped) show in every project.
+const inProject = a => !a.project || a.project === project.id;
+function notify({ role, title, message = '', urgent = false, project: pid = null }) {
   const list = loadAlerts();
-  const a = { id: crypto.randomBytes(4).toString('hex'), at: new Date().toISOString(), role, title, message, urgent, read: false };
+  const a = { id: crypto.randomBytes(4).toString('hex'), at: new Date().toISOString(), role, title, message, urgent, read: false, ...(pid ? { project: pid } : {}) };
   list.push(a);
   saveAlerts(list);
   broadcast({ type: 'alert', ...a });
@@ -172,10 +176,10 @@ function openProject(p) {
     crew = new Crew({ roles, brain, provider, memory });
   }
   crew.team = team;
-  crew.notify = notify;
+  crew.notify = a => notify({ ...a, project: p.id }); // bound now, so a late alert still lands in its own project
   echo = ENGINE === 'agent' ? Echo.forProject({
     dataRoot: HOME, projectId: p.id, check: t => memory.check(t), model: echoModel, brain, roles: roleIds, log: decisionLog,
-    onEvent: ev => broadcast(ev), notify: a => notify(a),
+    onEvent: ev => broadcast(ev), notify: a => notify({ ...a, project: p.id }),
   }) : null;
   crew.echo = echo;
   capture = new Capture({
@@ -705,7 +709,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, {
         usage: usage.summary(),
         approvals: approvals.list(),
-        alerts: loadAlerts().filter(a => !a.read).reverse(),
+        alerts: loadAlerts().filter(a => !a.read && inProject(a)).reverse(),
         due: business.due(),
         pipeline: business.active().length,
         inbox,
@@ -726,7 +730,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/alerts/read' && req.method === 'POST') {
       const { ids } = await readBody(req);
-      saveAlerts(loadAlerts().map(a => (!ids || ids.includes(a.id) ? { ...a, read: true } : a)));
+      saveAlerts(loadAlerts().map(a => ((ids ? ids.includes(a.id) : inProject(a)) ? { ...a, read: true } : a)));
       return send(res, 200, { ok: true });
     }
 
